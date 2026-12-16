@@ -249,53 +249,85 @@ else
     rm -rf /data/vendor/wifi/sockets /data/vendor/wifi/wpa 2>/dev/null
 fi
 
+# macloader keeps its notes in /data/vendor/conn as the wifi user (the Skyward
+# r8q bring-up creates it the same way). It sits outside the wifi directory, so
+# it gets its own tmpfs for the same reason: recovery must not plant inodes in
+# the real /data. Without it macloader still writes /sys/wifi/mac_addr, so a
+# failure here is not fatal.
+mkdir -p /data/vendor/conn
+if [ "$(stat -f -c %T /data/vendor/conn 2>/dev/null)" != tmpfs ]; then
+    mount -t tmpfs tmpfs /data/vendor/conn 2>>"$LOG"
+fi
+if [ "$(stat -f -c %T /data/vendor/conn 2>/dev/null)" = tmpfs ]; then
+    chown wifi:wifi /data/vendor/conn
+    chmod 0771 /data/vendor/conn
+    log "conn dir ready"
+else
+    log "cannot mount a tmpfs over /data/vendor/conn; leaving it alone"
+fi
+
 # The MAC node belongs to wifi, as the phone's own init gives it.
 [ -e /sys/wifi/mac_addr ] && chown wifi:wifi /sys/wifi/mac_addr && chmod 0660 /sys/wifi/mac_addr
 
-# 8. The name service and the chip's board-data daemon.
+# 8. The name service and the chip's board-data daemon. cnss-daemon looks the
+#    firmware's service up on the QRTR bus, so give the name service a moment
+#    before starting it.
 setprop ctl.start qrtr-ns
-setprop ctl.start cnss-daemon
 i=0
-while [ ! -e /data/vendor/wifi/sockets/cnss_user_server ] && [ "$i" -lt 50 ]; do
+while [ "$(getprop init.svc.qrtr-ns)" != "running" ] && [ "$i" -lt 30 ]; do
     sleep 0.1
     i=$((i + 1))
 done
+setprop ctl.start cnss-daemon
+i=0
+while [ ! -e /data/vendor/wifi/sockets/cnss_user_server ] && [ "$i" -lt 100 ]; do
+    sleep 0.1
+    i=$((i + 1))
+done
+daemon_ready=0
 if [ ! -e /data/vendor/wifi/sockets/cnss_user_server ]; then
-    log "cnss-daemon did not open its socket"
+    # Do not go on: fs_ready starts the chip's cold-boot calibration and the
+    # driver load only happens once per boot, so a load attempted without the
+    # daemon stalls cnss2 for 20 s and leaves the radio unusable until reboot.
+    log "cnss-daemon did not open its socket; not loading the driver"
 else
+    daemon_ready=1
     log "cnss-daemon ready after $((i * 100))ms"
 fi
 
-# 9. Tell the kernel the filesystem is ready: this starts cold-boot
-#    calibration, which the driver load below waits for.
-echo 1 > /sys/kernel/cnss/fs_ready 2>>"$LOG"
-log "fs_ready written"
+if [ "$daemon_ready" = 1 ]; then
+    # 9. Tell the kernel the filesystem is ready: this starts cold-boot
+    #    calibration, which the driver load below waits for.
+    echo 1 > /sys/kernel/cnss/fs_ready 2>>"$LOG"
+    log "fs_ready written"
 
-# 10. The MAC loader.
-setprop ctl.start macloader
+    # 10. The MAC loader.
+    setprop ctl.start macloader
 
-# 11. Ask the resident host driver to load. The write does not return until
-#     the chip's firmware has booted, so it runs in the background.
-if [ -e /dev/wlan ]; then
-    ( echo ON > /dev/wlan ) >/dev/null 2>&1 &
-fi
-log "driver load requested"
+    # 11. Ask the resident host driver to load. The write does not return until
+    #     the chip's firmware has booted, so it runs in the background.
+    if [ -e /dev/wlan ]; then
+        ( echo ON > /dev/wlan ) >/dev/null 2>&1 &
+    fi
+    log "driver load requested"
 
-# 12. Wait for the interface. The supplicant wrapper has its own 90 s wait, so
-#     a slow firmware load must not fail the rest of this script: the audio and
-#     ADSP steps below are what the recovery needs even without a radio.
-i=0
-while [ ! -e /sys/class/net/wlan0 ] && [ "$i" -lt 900 ]; do
-    sleep 0.1
-    i=$((i + 1))
-done
+    # 12. Wait for the interface. cnss2 gives up on the firmware after 20 s, but
+    #     a cold boot can need longer, and the supplicant wrapper waits 90 s of
+    #     its own, so wait the same here. A slow load must not skip the audio and
+    #     ADSP steps below: the recovery needs those even without a radio.
+    i=0
+    while [ ! -e /sys/class/net/wlan0 ] && [ "$i" -lt 900 ]; do
+        sleep 0.1
+        i=$((i + 1))
+    done
 
-if [ ! -e /sys/class/net/wlan0 ]; then
-    log "wlan0 did not appear; continuing without the radio"
-else
-    log "wlan0 appeared after $((i * 100))ms"
-    ifconfig wlan0 up 2>>"$LOG"
-    log "wlan0 up, mac=$(cat /sys/class/net/wlan0/address 2>/dev/null)"
+    if [ ! -e /sys/class/net/wlan0 ]; then
+        log "wlan0 did not appear; continuing without the radio"
+    else
+        log "wlan0 appeared after $((i * 100))ms"
+        ifconfig wlan0 up 2>>"$LOG"
+        log "wlan0 up, mac=$(cat /sys/class/net/wlan0/address 2>/dev/null)"
+    fi
 fi
 
 # 13. The ADSP loads its AVS shared libraries (the audio_pd modules: decoders,
