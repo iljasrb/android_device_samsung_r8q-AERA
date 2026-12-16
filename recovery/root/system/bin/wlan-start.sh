@@ -87,6 +87,16 @@ overlay_stacked() {
     [ -n "$_child_dev" ] && [ -n "$_parent_dev" ] && [ "$_child_dev" != "$_parent_dev" ]
 }
 
+# The recovery ramdisk itself reports tmpfs. Reuse a tmpfs only if it is
+# mounted over the target directory, including when userdata is still locked.
+ensure_tmpfs_overlay() {
+    # $1 = the overlay path, $2 = its parent directory.
+    if overlay_stacked "$1" "$2" && [ "$(stat -f -c %T "$1" 2>/dev/null)" = tmpfs ]; then
+        return 0
+    fi
+    mount -t tmpfs tmpfs "$1" 2>>"$LOG"
+}
+
 # Remove a marker that does not hold this boot's token. On a tmpfs it is the
 # leftover of a bootstrap that was killed, or of a /data that was mounted after
 # the overlay; on the real userdata it is the marker an older build wrote there.
@@ -355,6 +365,19 @@ if grep -q ' /data ' /proc/mounts; then
     heal_real_data
 else
     log "data is not mounted; using a ramdisk-backed wifi directory"
+    # cnss-daemon and macloader need to traverse the ramdisk's /data/vendor,
+    # which can be root-only. Keep the directory open as the working directory
+    # so a concurrent userdata mount cannot redirect chmod to Android's data.
+    if ! (
+        mkdir -p /data/vendor &&
+        cd /data/vendor &&
+        ramdisk_dev="$(stat -c %d /)" &&
+        [ -n "$ramdisk_dev" ] &&
+        [ "$(stat -c %d .)" = "$ramdisk_dev" ] &&
+        chmod 0711 .
+    ) 2>>"$LOG"; then
+        log "cannot set traversal permissions on ramdisk /data/vendor"
+    fi
 fi
 mkdir -p /data/vendor/wifi
 # The marker proves the overlay is the one this boot mounted: it holds the boot's
@@ -379,8 +402,7 @@ if ! marker_ok "$wifi_marker" /data/vendor/wifi; then
         done
         sleep 0.3
     fi
-    if [ "$(stat -f -c %T /data/vendor/wifi 2>/dev/null)" = tmpfs ] ||
-       mount -t tmpfs tmpfs /data/vendor/wifi 2>>"$LOG"; then
+    if ensure_tmpfs_overlay /data/vendor/wifi /data/vendor; then
         # Write the marker only when a tmpfs is really stacked here: the same
         # st_dev as /data/vendor means the directory is still the real userdata.
         if ! overlay_stacked /data/vendor/wifi /data/vendor; then
@@ -432,8 +454,7 @@ if [ "$data_isolated" = 1 ]; then
         # not ours, and the marker is written only over a provably separate
         # mount, then re-verified and removed if that check fails.
         drop_stale_marker "$conn_marker"
-        if [ "$(stat -f -c %T /data/vendor/conn 2>/dev/null)" = tmpfs ] ||
-           mount -t tmpfs tmpfs /data/vendor/conn 2>>"$LOG"; then
+        if ensure_tmpfs_overlay /data/vendor/conn /data/vendor; then
             if ! overlay_stacked /data/vendor/conn /data/vendor; then
                 log "no tmpfs was mounted over /data/vendor/conn"
             elif printf '%s\n' "$OVERLAY_TOKEN" > "$conn_marker" 2>>"$LOG"; then

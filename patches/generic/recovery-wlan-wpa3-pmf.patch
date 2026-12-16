@@ -1,0 +1,27 @@
+diff --git a/wlan.cpp b/wlan.cpp
+--- a/wlan.cpp
++++ b/wlan.cpp
+@@ -540,8 +540,9 @@
+         return false;
+     }
+     gui_print("Add encryption to new config...\n");
+-    if (!SuppCmd("SET_NETWORK 0 key_mgmt " + key_mgmt)) {
+-        gui_print("WLAN: failed setting key_mgmt\n");
++    if (!SuppCmd("SET_NETWORK 0 key_mgmt " + key_mgmt) ||
++        (key_mgmt == "SAE" && !SuppCmd("SET_NETWORK 0 ieee80211w 2"))) {
++        gui_print("WLAN: failed setting network security\n");
+         DataManager::SetValue("wlan_connect_text", "Failed");
+         DataManager::SetValue("wlan_connect_done", 0);
+         DataManager::SetValue("tw_wlan_connected", 0);
+@@ -859,8 +860,9 @@
+         return false;
+     }
+     gui_print("Add saved encryption to config...\n");
+-    if (!SuppCmd("SET_NETWORK 0 key_mgmt " + key_mgmt)) {
+-        gui_print("WLAN: failed setting saved key_mgmt\n");
++    if (!SuppCmd("SET_NETWORK 0 key_mgmt " + key_mgmt) ||
++        (key_mgmt == "SAE" && !SuppCmd("SET_NETWORK 0 ieee80211w 2"))) {
++        gui_print("WLAN: failed setting saved network security\n");
+         DataManager::SetValue("wlan_connect_text", "Failed");
+         DataManager::SetValue("wlan_connect_done", 0);
+         DataManager::SetValue("tw_wlan_connected", 0);

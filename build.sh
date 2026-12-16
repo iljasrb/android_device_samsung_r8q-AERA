@@ -351,6 +351,11 @@ patch_repo "$recovery_mod" \
     "$root_dir/patches/generic/recovery-wlan-native-connectivity-test.patch" \
     wlan.cpp 'static bool ProbeTcp'
 
+# WPA3/SAE requires management-frame protection even when the supplicant's
+# global default came from a generic recovery configuration.
+patch_repo "$recovery_mod" \
+    "$root_dir/patches/generic/recovery-wlan-wpa3-pmf.patch" '' ''
+
 # The Wi-Fi switch consumed the tap, so only the label toggled the radio.
 patch_repo "$recovery_mod" "$root_dir/patches/generic/aeraui-wifi-toggle-click.patch" \
     aeraui/scenes/wifi_scene.cpp 'The switch is only an indicator'
