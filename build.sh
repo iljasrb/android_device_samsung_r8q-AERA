@@ -17,6 +17,7 @@ clean=false
 enable_ccache=false
 patches_only=false
 sync_checkout=false
+reset_patches=false
 
 usage() {
     cat <<EOF
@@ -27,6 +28,10 @@ Options:
       --clean        Remove the AERA out/ tree before building
       --ccache       Enable ccache when it is installed
       --patches-only Install the device tree and apply patches, then stop
+      --reset-patches
+                     Revert the patched repos to their checked-in state before
+                     applying. Use this after editing a patch: the marker check
+                     only sees that a patch was applied once, not which version.
       --sync         Update the AERA checkout with repo sync first
   -h, --help         Show this help
 EOF
@@ -56,6 +61,10 @@ while (($#)); do
             ;;
         --patches-only)
             patches_only=true
+            shift
+            ;;
+        --reset-patches)
+            reset_patches=true
             shift
             ;;
         --sync)
@@ -232,6 +241,25 @@ busybox="$aera_dir/vendor/recovery/prebuilt/arm64/busybox"
 busybox_dest="$dest_tree/recovery/root/system/bin/busybox"
 if ! cmp -s "$busybox" "$busybox_dest"; then
     install -D -m 0755 "$busybox" "$busybox_dest"
+fi
+
+# A patch that was edited after it was applied still carries its old marker, so
+# patch_repo reports it as already applied and the tree keeps the old code. With
+# --reset-patches the files the patches touch go back to their checked-in state
+# first, so the current patch content is what ends up in the build.
+if $reset_patches; then
+    printf 'Reverting the patched repositories ...\n'
+    for repo in system/security/keystore2 system/libhidl system/core \
+        bootable/recovery vendor/recovery external/tinyalsa; do
+        [[ -d "$aera_dir/$repo/.git" ]] || continue
+        git -C "$aera_dir/$repo" checkout -- . 2>/dev/null || true
+        # Files a patch creates are untracked, so checkout leaves them behind.
+        while IFS= read -r created; do
+            [[ -n "$created" ]] || continue
+            rm -f "$aera_dir/$repo/$created"
+        done < <(grep -h '^+++ b/' "$root_dir"/patches/*/*.patch 2>/dev/null |
+                 sed 's|^+++ b/||' | sort -u)
+    done
 fi
 
 # The patched repositories must exist before git apply runs.

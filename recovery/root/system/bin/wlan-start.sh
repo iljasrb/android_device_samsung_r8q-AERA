@@ -58,9 +58,15 @@ if grep -q ' /vendor ' /proc/mounts; then
     fi
 fi
 
-# Already up: just make sure the supplicant is running.
+# Already up: just make sure the supplicant is running. The heal still runs,
+# because a build that planted its sockets in the real /data leaves damage that
+# only a run with /data mounted can clear.
 if [ -e /sys/class/net/wlan0 ]; then
     log "wlan0 already present"
+    if grep -q ' /data ' /proc/mounts; then
+        rm -rf /data/vendor/wifi/sockets /data/vendor/wifi/wpa 2>/dev/null
+        log "stale wifi sockets removed from the mounted /data"
+    fi
     ifconfig wlan0 up 2>>"$LOG"
     setprop ctl.start wpa_supplicant
     exit 0
