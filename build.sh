@@ -254,10 +254,14 @@ if $reset_patches; then
         [[ -d "$aera_dir/$repo/.git" ]] || continue
         # A repository nested inside another one (keystore2 lives under
         # system/security) has no .git of its own, so git -C would act on the
-        # parent. Only touch real repositories.
-        git -C "$aera_dir/$repo" rev-parse --show-toplevel >/dev/null 2>&1 || continue
-        [[ "$(git -C "$aera_dir/$repo" rev-parse --show-toplevel)" == "$aera_dir/$repo" ]] ||
-            continue
+        # parent. Only touch real repositories. Compare the *resolved* top level
+        # by suffix: $aera_dir may be a symlink, so an absolute comparison would
+        # never match and the whole reset would silently do nothing.
+        top="$(git -C "$aera_dir/$repo" rev-parse --show-toplevel 2>/dev/null)" || continue
+        case "$top" in
+            */"$repo") ;;
+            *) continue ;;
+        esac
         git -C "$aera_dir/$repo" checkout -- . 2>/dev/null || true
         # Files a patch creates are untracked, so checkout leaves them behind.
         # Tracked paths are left alone: deleting them would break the very
