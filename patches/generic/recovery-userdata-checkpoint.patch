@@ -1,8 +1,8 @@
 diff --git a/partition.cpp b/partition.cpp
-index 8f4feef..3e916ec 100644
+index 8f4feef..c5b9f4a 100644
 --- a/partition.cpp
 +++ b/partition.cpp
-@@ -1639,8 +1639,99 @@ bool TWPartition::Is_File_System_Writable(void) {
+@@ -1639,8 +1639,106 @@ bool TWPartition::Is_File_System_Writable(void) {
  	return (access(test_path.c_str(), W_OK) == 0);
  }
  
@@ -47,9 +47,16 @@ index 8f4feef..3e916ec 100644
 +	// so /data/vendor/wifi is not there yet and the repair would find nothing while
 +	// spending the one attempt. Wait for the key: the decrypt path sets this.
 +	if (DataManager::GetIntValue(TW_IS_DECRYPTED) != 1) return;
-+	healed = true;
-+	if (TWFunc::Exec_Cmd("/system/bin/sh /system/bin/heal-wlan-state.sh") != 0)
++	// The script answers 3 when it could not see the real tree yet (userdata still
++	// encrypted, or the ROM has not written /data/vendor/wifi). Keep the attempt
++	// open then: a later mount is exactly when the repair can do its work.
++	const int repair = TWFunc::Exec_Cmd("/system/bin/sh /system/bin/heal-wlan-state.sh");
++	if (repair == 3)
++		LOGINFO("The Wi-Fi state repair will run again on the next userdata mount\n");
++	else if (repair != 0)
 +		LOGINFO("The Wi-Fi state repair reported a problem; see /tmp/heal-wlan.log\n");
++	else
++		healed = true;
 +}
 +
 +static void Repair_Userdata_Checkpoint(const string &mount_point) {
@@ -102,7 +109,7 @@ index 8f4feef..3e916ec 100644
  	int exfat_mounted = 0;
  	unsigned int flags = Mount_Flags;
  	string mount_fs = "";
-@@ -1806,6 +1897,9 @@ exit:
+@@ -1806,6 +1904,9 @@ exit:
  		if (!Bind_Mount(false))
  			return false;
  	}

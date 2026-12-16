@@ -555,7 +555,9 @@ if [ "$daemon_ready" = 1 ]; then
     #    calibration, which the driver load below waits for. The write is checked:
     #    a refused write used to pass silently, and the log then showed a load
     #    with no calibration behind it and nothing to say why.
+    fs_ready_ok=0
     if echo 1 > /sys/kernel/cnss/fs_ready 2>>"$LOG"; then
+        fs_ready_ok=1
         log "fs_ready written"
     else
         log "cannot write fs_ready; cold-boot calibration has not started"
@@ -567,8 +569,14 @@ if [ "$daemon_ready" = 1 ]; then
     # 11. Ask the resident host driver to load. The write does not return until
     #     the chip's firmware has booted, so it runs in the background, and its
     #     pid is kept so the wait below can report what became of it.
+    #
+    #     Without fs_ready the chip never runs cold-boot calibration, the load
+    #     fails, and because the driver loads once per boot that failure consumes
+    #     the only attempt the recovery gets. Skip the load instead and say so.
     load_pid=""
-    if [ -e /dev/wlan ]; then
+    if [ "$fs_ready_ok" != 1 ]; then
+        log "not loading the driver: the calibration handshake did not happen"
+    elif [ -e /dev/wlan ]; then
         ( echo ON > /dev/wlan ) >/dev/null 2>&1 &
         load_pid=$!
         log "driver load requested in pid $load_pid"

@@ -164,6 +164,14 @@ if [ -d /data/vendor/conn ] && [ ! -L /data/vendor/conn ] &&
     fix_entry /data/vendor/conn/.ant.info "$WIFI_UID" "$WIFI_GID" 0644
 fi
 
+# Nothing was visible: the caller must keep the attempt open. A mounted but still
+# encrypted userdata, or a ROM that has not written /data/vendor/wifi yet, lands
+# here, and consuming the one attempt would leave the damage in place.
+if [ "$wifi_real" = 1 ] && [ ! -d /data/vendor/wifi ]; then
+    log "no reachable /data/vendor/wifi yet; leaving the repair for the next mount"
+    exit 3
+fi
+
 if [ "$failed" -gt 0 ]; then
     log "entries repaired=$repaired deleted=$deleted skipped=$skipped failed=$failed"
     # The summary carries the detail; the status only says whether every repair
