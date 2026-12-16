@@ -123,7 +123,14 @@ ln -sfn /mnt/vendor/persist /persist
 log "efs/persist mounted"
 
 # 4. The configs the host driver and the supplicant read. Keep them in the
-#    recovery's own /vendor, which is writable and never unmounted.
+#    recovery's own /vendor, which is writable and never unmounted. The ROM's
+#    vendor must not be mounted at /vendor here: writing the supplicant configs
+#    and the MAC file into the real vendor partition would change Android's
+#    Wi-Fi identity, so a leftover mount from an installer is released first.
+if grep -q ' /vendor ' /proc/mounts; then
+    log "releasing a /vendor mount left by an installer"
+    umount /vendor 2>>"$LOG" || umount -l /vendor 2>>"$LOG"
+fi
 mkdir -p /vendor/etc/wifi /etc/firmware/wlan /tmp/recovery
 cp -f "$VENDOR/etc/wifi/WCNSS_qcom_cfg.ini" /vendor/etc/wifi/ 2>>"$LOG"
 cp -f "$VENDOR/etc/wifi/WCNSS_qcom_cfg.ini" /etc/firmware/wlan/ 2>>"$LOG"
@@ -154,6 +161,19 @@ grep -q '^ctrl_interface=' /tmp/recovery/wpa_supplicant.conf ||
     echo 'ctrl_interface=/tmp/recovery/sockets' >> /tmp/recovery/wpa_supplicant.conf
 log "configs written"
 
+# The AERA backend fires the bring-up by setting sys.aera.wlan.up=1 and then
+# waits only 20 s for init.svc.wpa_supplicant to reach "running". Everything
+# from here on (firmware symlinks, cnss-daemon, /dev/wlan, the interface) is
+# slower than that, so start the wrapper now that its config and control
+# directory exist: it keeps the service "running" and execs the real
+# supplicant once wlan0 appears.
+mkdir -p /tmp/recovery/sockets
+chmod 0755 /tmp/recovery
+chown wifi:wifi /tmp/recovery/sockets
+chmod 0777 /tmp/recovery/sockets
+setprop ctl.start wpa_supplicant
+log "supplicant wrapper started"
+
 # 5. The vendor's libc++ is the one the vendor's programs were built against.
 mkdir -p "$LIBKT"
 cp -f "$VENDOR/lib64/libc++.so" "$LIBKT/libc++.so" 2>>"$LOG"
@@ -172,11 +192,17 @@ log "ipa ready"
 #    unlinking the stale socket ("Address already in use"), which leaves Wi-Fi
 #    dead until /data is wiped. Put a tmpfs over the directory so the sockets
 #    vanish with this boot.
-#    A locked userdata must not take the radio down with it: the backend starts
-#    this script after decryption, but recovery still needs Wi-Fi while /data is
-#    absent (updater, installer downloads) and after a wipe. When /data is not
-#    mounted the same tmpfs goes over a ramdisk-backed directory, so the sockets
-#    are private to this boot in both cases.
+#    Android's own Wi-Fi stack must survive this: a socket, a config or a
+#    directory left behind by recovery carries recovery's SELinux label, and the
+#    wifi uid is then denied access, which used to leave Wi-Fi, hotspot and
+#    networking dead in Android until /data was wiped. Nothing below may write
+#    into the real /data except removing those runtime directories.
+#
+#    A locked userdata must not take the radio down with it either: the backend
+#    starts this script after decryption, but recovery still needs Wi-Fi while
+#    /data is absent (updater, installer downloads) and after a wipe. When /data
+#    is not mounted the same tmpfs goes over a ramdisk-backed directory, so the
+#    sockets are private to this boot in both cases.
 if grep -q ' /data ' /proc/mounts; then
     # Heal entries left behind by older builds: Android recreates these
     # runtime directories with the right label and ownership on its next boot.
@@ -193,19 +219,35 @@ mkdir -p /data/vendor/wifi
 # stat -f reads the filesystem visible at the path, so a /data mounted after a
 # previous run is noticed here instead of leaving the sockets on a hidden tmpfs.
 if [ "$(stat -f -c %T /data/vendor/wifi 2>/dev/null)" != tmpfs ]; then
+    # A tmpfs of ours that is no longer visible means /data was decrypted after
+    # the daemons had already bound their sockets in it; they keep the old
+    # inodes, so restart them onto the fresh one.
+    if grep -q ' /data/vendor/wifi tmpfs ' /proc/mounts; then
+        log "wifi tmpfs was hidden by a later /data mount; restarting the WLAN daemons"
+        for svc in wpa_supplicant cnss-daemon macloader qrtr-ns; do
+            setprop ctl.stop "$svc"
+        done
+        sleep 0.3
+    fi
     mount -t tmpfs tmpfs /data/vendor/wifi 2>>"$LOG"
 fi
-if [ "$(stat -f -c %T /data/vendor/wifi 2>/dev/null)" != tmpfs ]; then
-    log "cannot mount tmpfs over /data/vendor/wifi; sockets stay in the ramdisk"
+
+if [ "$(stat -f -c %T /data/vendor/wifi 2>/dev/null)" = tmpfs ]; then
+    mkdir -p /data/vendor/wifi/sockets /data/vendor/wifi/wpa/sockets
+    chown -R system:system /data/vendor/wifi
+    chmod 0770 /data/vendor/wifi/sockets
+    chmod 0777 /data/vendor/wifi/wpa/sockets
+    # Leave /data/vendor/conn alone: it belongs to Android's Wi-Fi stack and
+    # recovery has no writer for it. Recursively chowning it to system can break
+    # the wifi uid's access.
+    log "wifi dirs ready"
+else
+    # Without the tmpfs every file the daemons create would land in the real
+    # /data. Leave the partition untouched and go on without the radio; the
+    # audio work at the end of this script does not need it.
+    log "cannot mount a tmpfs over /data/vendor/wifi; leaving /data alone"
+    rm -rf /data/vendor/wifi/sockets /data/vendor/wifi/wpa 2>/dev/null
 fi
-mkdir -p /data/vendor/wifi/sockets /data/vendor/wifi/wpa/sockets
-chown -R system:system /data/vendor/wifi
-chmod 0770 /data/vendor/wifi/sockets
-chmod 0777 /data/vendor/wifi/wpa/sockets
-# Leave /data/vendor/conn alone: it belongs to Android's Wi-Fi stack and
-# recovery has no writer for it. Recursively chowning it to system can break
-# the wifi uid's access.
-log "wifi dirs ready"
 
 # The MAC node belongs to wifi, as the phone's own init gives it.
 [ -e /sys/wifi/mac_addr ] && chown wifi:wifi /sys/wifi/mac_addr && chmod 0660 /sys/wifi/mac_addr
@@ -232,34 +274,31 @@ log "fs_ready written"
 # 10. The MAC loader.
 setprop ctl.start macloader
 
-# 11. The supplicant wrapper waits for wlan0 and keeps the init service
-#     "running" while the driver loads the firmware.
-setprop ctl.start wpa_supplicant
-
-# 12. Ask the resident host driver to load. The write does not return until
+# 11. Ask the resident host driver to load. The write does not return until
 #     the chip's firmware has booted, so it runs in the background.
 if [ -e /dev/wlan ]; then
     ( echo ON > /dev/wlan ) >/dev/null 2>&1 &
 fi
 log "driver load requested"
 
-# 13. Wait for the interface.
+# 12. Wait for the interface. The supplicant wrapper has its own 90 s wait, so
+#     a slow firmware load must not fail the rest of this script: the audio and
+#     ADSP steps below are what the recovery needs even without a radio.
 i=0
-while [ ! -e /sys/class/net/wlan0 ] && [ "$i" -lt 200 ]; do
+while [ ! -e /sys/class/net/wlan0 ] && [ "$i" -lt 900 ]; do
     sleep 0.1
     i=$((i + 1))
 done
 
 if [ ! -e /sys/class/net/wlan0 ]; then
-    log "wlan0 did not appear"
-    exit 1
+    log "wlan0 did not appear; continuing without the radio"
+else
+    log "wlan0 appeared after $((i * 100))ms"
+    ifconfig wlan0 up 2>>"$LOG"
+    log "wlan0 up, mac=$(cat /sys/class/net/wlan0/address 2>/dev/null)"
 fi
-log "wlan0 appeared after $((i * 100))ms"
 
-ifconfig wlan0 up 2>>"$LOG"
-log "wlan0 up, mac=$(cat /sys/class/net/wlan0/address 2>/dev/null)"
-
-# 14. The ADSP loads its AVS shared libraries (the audio_pd modules: decoders,
+# 13. The ADSP loads its AVS shared libraries (the audio_pd modules: decoders,
 #     fluence, ASM/ADM/AFE) from the dsp partition, which the phone's fstab
 #     mounts at /vendor/dsp. Recovery never mounts it, so the ADSP comes up
 #     without the ASM service and every PCM stream open fails with
@@ -271,7 +310,7 @@ grep -q ' /vendor/dsp ' /proc/mounts ||
         /vendor/dsp 2>>"$LOG"
 log "dsp mounted: $(ls /vendor/dsp/adsp 2>/dev/null | wc -l) adsp modules"
 
-# 15. The audio PDR (avs/audio) is mapped by the Qualcomm protection-domain
+# 14. The audio PDR (avs/audio) is mapped by the Qualcomm protection-domain
 #     services. The phone's own init starts them from init.recovery.modem.rc,
 #     which recovery does not import. Start them after the WLAN bring-up so
 #     their QMI/QRTR use cannot race the cnss-daemon, then boot the ADSP once
@@ -281,10 +320,4 @@ setprop ctl.start pm-service
 setprop ctl.start boot-adsp
 log "audio services started"
 
-# 16. The supplicant drops to the wifi uid; its control folder must be
-#     reachable and owned by that user.
-mkdir -p /tmp/recovery/sockets
-chmod 0755 /tmp/recovery
-chown wifi:wifi /tmp/recovery/sockets
-chmod 0777 /tmp/recovery/sockets
 log "done"
