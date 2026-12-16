@@ -115,9 +115,11 @@ if [ -n "$wifi_dev" ] && [ -n "$vendor_dev" ] && [ "$wifi_dev" != "$vendor_dev" 
 fi
 
 if [ "$wifi_real" = 1 ] && [ -d /data/vendor/wifi ] && [ ! -L /data/vendor/wifi ]; then
-    # The only entries that are deleted: runtime state that Android recreates on
-    # its next boot. Everything else below is repaired in place.
-    for stale in /data/vendor/wifi/sockets /data/vendor/wifi/wpa; do
+    # The only entries that are deleted: socket directories that Android recreates
+    # on its next boot. Everything else below is repaired in place, and that
+    # includes the parent of wpa/sockets: this platform's supplicant keeps its
+    # configuration in /data/vendor/wifi/wpa, so only the sockets below it go.
+    for stale in /data/vendor/wifi/sockets /data/vendor/wifi/wpa/sockets; do
         if [ -e "$stale" ] || [ -L "$stale" ]; then
             if rm -rf "$stale" 2>>"$LOG"; then
                 log "removed the stale $stale"
