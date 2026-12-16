@@ -1,9 +1,9 @@
 diff --git a/aeraui/features/audio/pcm_bridge.c b/aeraui/features/audio/pcm_bridge.c
 new file mode 100644
-index 0000000..3c22909
+index 0000000..b162d3c
 --- /dev/null
 +++ b/aeraui/features/audio/pcm_bridge.c
-@@ -0,0 +1,638 @@
+@@ -0,0 +1,640 @@
 +/*
 + * Copyright (C) 2026 AERA Recovery Project contributors
 + * SPDX-License-Identifier: Apache-2.0
@@ -540,10 +540,12 @@ index 0000000..3c22909
 +          }
 +          if (read_bytes < 0 && (errno == EINTR || errno == EAGAIN))
 +            break;
++          /* A client that sends its last chunk and closes shows up as EOF on
++           * the next read. Drop the link but keep what was buffered, so the
++           * feeder still plays the tail of a short sound; the accept path
++           * resets the buffer for the next stream. */
 +          close(client);
 +          client = -1;
-+          buffered = 0;
-+          FlushPcm(pcm);
 +          break;
 +        }
 +      }
