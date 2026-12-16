@@ -1,5 +1,4 @@
 diff --git a/wlan.cpp b/wlan.cpp
-index a248132f..c1e5a268 100644
 --- a/wlan.cpp
 +++ b/wlan.cpp
 @@ -8,10 +8,16 @@
@@ -19,7 +18,7 @@ index a248132f..c1e5a268 100644
  #include <sys/stat.h>
  #include <sys/types.h>
  #include <unistd.h>
-@@ -74,6 +80,116 @@ static constexpr int WLAN_SUPP_READY_TIMEOUT_MS = 60000;
+@@ -75,6 +81,114 @@
   * wrapper (mondrian_wlan_up.sh); it is now native init builtins. */
  static const char* WLAN_SUPP_PREP_PROP = "sys.aera.wlan.up";
  
@@ -44,12 +43,10 @@ index a248132f..c1e5a268 100644
 +            duplicate = duplicate || server == value;
 +        if (!duplicate) servers.emplace_back(value);
 +    }
-+    for (const char* fallback : {"1.1.1.1", "8.8.8.8"}) {
-+        bool duplicate = false;
-+        for (const auto& server : servers)
-+            duplicate = duplicate || server == fallback;
-+        if (!duplicate) servers.emplace_back(fallback);
-+    }
++    // Only fall back to public resolvers when the lease carried no DNS server:
++    // appending them unconditionally overrides an enterprise or captive
++    // portal's split DNS with servers that cannot answer for it.
++    if (servers.empty()) servers = {"1.1.1.1", "8.8.8.8"};
 +
 +    std::ostringstream resolver;
 +    for (const auto& server : servers)
@@ -136,37 +133,39 @@ index a248132f..c1e5a268 100644
  static int HexDigitValue(char value) {
      if (value >= '0' && value <= '9') return value - '0';
      if (value >= 'a' && value <= 'f') return value - 'a' + 10;
-@@ -966,6 +1082,12 @@ bool Wlan::InfoLocked()
+@@ -990,6 +1104,14 @@
          DataManager::SetValue("wlan_connected_name", ssid);
          DataManager::SetValue("wlan_info_text", "Connected: " + ssid + "  IP: " + ip_addr);
  
 +        // DHCP is not guaranteed to run in this process (a link can be
 +        // established by a boot script or an earlier recovery session). Make
 +        // sure libc name resolution matches the live lease.
++        // A resolver file that cannot be written is worth a log line, not a
++        // message on every poll of this function.
 +        if (!EnsureResolverFile(iface))
-+            gui_print("WLAN: could not install /system/etc/resolv.conf\n");
++            LOGERR("WLAN: could not install /system/etc/resolv.conf\n");
 +
          return true;
      }
  
-@@ -1011,18 +1133,20 @@ bool Wlan::TestConnection()
+@@ -1035,18 +1157,20 @@
          return true;
      }
  
 -    std::string busybox = GetBusyboxBinary();
 -    if (busybox.empty())
 -        busybox = "busybox";
--
--    std::string internet_output;
--    bool internet_ok = RunCommand(busybox + " ping -c 1 -w 4 1.1.1.1 2>&1", internet_output);
 +    std::string internet_detail;
 +    const bool internet_ok = ProbeTcp("1.1.1.1", "443", &internet_detail);
  
--    std::string dns_output;
--    bool dns_ok = RunCommand(busybox + " ping -c 1 -w 4 bing.com 2>&1", dns_output);
+-    std::string internet_output;
+-    bool internet_ok = RunCommand(busybox + " ping -c 1 -w 4 1.1.1.1 2>&1", internet_output);
 +    std::string dns_detail;
 +    const bool dns_ok = ResolveHostname("bing.com", &dns_detail);
  
+-    std::string dns_output;
+-    bool dns_ok = RunCommand(busybox + " ping -c 1 -w 4 bing.com 2>&1", dns_output);
+-
 -    LOGINFO("WLAN test internet output:\n%s\n", internet_output.c_str());
 -    LOGINFO("WLAN test DNS output:\n%s\n", dns_output.c_str());
 +    LOGINFO("WLAN test internet (1.1.1.1:443): %s%s%s\n",
@@ -180,7 +179,7 @@ index a248132f..c1e5a268 100644
  
      if (internet_ok && dns_ok) {
          SetWlanTestResult(
-@@ -1452,41 +1627,11 @@ bool Wlan::StartDhcp() {
+@@ -1527,44 +1651,14 @@
          }
      }
  
@@ -222,7 +221,13 @@ index a248132f..c1e5a268 100644
 -    for (const auto& server : servers)
 -        resolver << "nameserver " << server << "\n";
 -    if (!WriteFile("/system/etc/resolv.conf", resolver.str())) {
-+    if (!EnsureResolverFile(iface, &servers)) {
-         gui_print("WLAN: DHCP succeeded, but resolver configuration failed\n");
-         return false;
-     }
+-        gui_print("WLAN: DHCP succeeded, but resolver configuration failed\n");
+-        return false;
+-    }
++    // The lease is what makes the link usable, so a resolver file that cannot
++    // be written must not turn a successful activation into a failure.
++    if (!EnsureResolverFile(iface, &servers))
++        LOGERR("WLAN: DHCP succeeded, but /system/etc/resolv.conf was not written\n");
+     if (!servers.empty()) {
+         property_set("net.dns1", servers[0].c_str());
+         if (servers.size() > 1)

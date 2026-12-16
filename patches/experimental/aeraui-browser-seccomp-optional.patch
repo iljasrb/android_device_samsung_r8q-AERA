@@ -1,6 +1,8 @@
+diff --git a/aeraui/features/browser/jail_main.cpp b/aeraui/features/browser/jail_main.cpp
+index e057bdb..5585453 100644
 --- a/aeraui/features/browser/jail_main.cpp
 +++ b/aeraui/features/browser/jail_main.cpp
-@@ -312,6 +312,14 @@
+@@ -312,6 +312,18 @@ static void Supervise(const std::string &root, const char *memory_limit) {
    if (!removed_memory || !removed_tasks) fprintf(stderr, "Browser resource group cleanup incomplete\n");
    _exit(!stopping && WIFEXITED(status) ? WEXITSTATUS(status) : 78);
  }
@@ -8,14 +10,18 @@
 +// kernel lost it). The chroot, dedicated UID and empty capability set still
 +// apply, so run without the syscall filter instead of refusing to start.
 +static bool SeccompAvailable() {
++  // PR_GET_SECCOMP returns the current mode (0 when supported and unset) and
++  // -1 when the kernel rejects the call, which is what a build without
++  // CONFIG_SECCOMP does. Only a successful call counts as available: claiming
++  // otherwise makes minijail_install_filter() fail and the jail exit, and the
++  // chroot, dedicated UID and empty capability set still isolate the browser.
 +  errno = 0;
-+  const long mode = prctl(PR_GET_SECCOMP, 0, 0, 0, 0);
-+  return mode >= 0 || errno != EINVAL;
++  return prctl(PR_GET_SECCOMP, 0, 0, 0, 0) >= 0;
 +}
  int main(int argc, char **argv) {
    const bool streams_engine_mode = argc >= 4 && argc <= 6 &&
        !strcmp(argv[1], "--streams-engine");
-@@ -526,10 +534,14 @@
+@@ -526,10 +538,14 @@ int main(int argc, char **argv) {
    minijail_use_caps(jail, 0);
    minijail_no_new_privs(jail);
    const bool probe = !strcmp(argv[1], "--probe");

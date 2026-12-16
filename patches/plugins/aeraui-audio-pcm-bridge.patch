@@ -1,9 +1,9 @@
 diff --git a/aeraui/features/audio/pcm_bridge.c b/aeraui/features/audio/pcm_bridge.c
 new file mode 100644
-index 0000000..ddbd1d3
+index 0000000..3c22909
 --- /dev/null
 +++ b/aeraui/features/audio/pcm_bridge.c
-@@ -0,0 +1,627 @@
+@@ -0,0 +1,638 @@
 +/*
 + * Copyright (C) 2026 AERA Recovery Project contributors
 + * SPDX-License-Identifier: Apache-2.0
@@ -333,8 +333,17 @@ index 0000000..ddbd1d3
 +  if (setitimer(ITIMER_REAL, &timer, NULL) != 0)
 +    return pcm_write(pcm, data, (unsigned int)size);
 +  const int result = pcm_write(pcm, data, (unsigned int)size);
++  const int saved_errno = errno;
 +  struct itimerval cancel = {0};
 +  (void)setitimer(ITIMER_REAL, &cancel, NULL);
++  if (result < 0 && saved_errno == EINTR) {
++    /* The watchdog cut a slow period short. Report the period as dropped
++     * rather than as a failure, so one wedged DMA period does not end the
++     * whole stream. */
++    fprintf(stderr, "AERA audio: pcm_write timed out, dropping a period\n");
++    return 0;
++  }
++  errno = saved_errno;
 +  return result;
 +}
 +
@@ -539,10 +548,12 @@ index 0000000..ddbd1d3
 +        }
 +      }
 +      if (client >= 0 && (events & (POLLHUP | POLLERR))) {
++        /* A client that closes right after its last chunk reports POLLIN and
++         * POLLHUP in the same poll. Keep what was read just above and let the
++         * feeder play it; the accept path resets the buffer for the next
++         * stream, so nothing stale survives. */
 +        close(client);
 +        client = -1;
-+        buffered = 0;
-+        FlushPcm(pcm);
 +      }
 +    }
 +

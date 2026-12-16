@@ -1,5 +1,5 @@
 diff --git a/aeraui/platform/aera_backend.cpp b/aeraui/platform/aera_backend.cpp
-index df55229..8253ac7 100644
+index df55229..757600d 100644
 --- a/aeraui/platform/aera_backend.cpp
 +++ b/aeraui/platform/aera_backend.cpp
 @@ -722,6 +722,10 @@ bool RecoveryDataLocked() {
@@ -26,7 +26,7 @@ index df55229..8253ac7 100644
    if (!PartitionManager.Unmap_Super_Devices(true)) {
      LOGERR("AERA live fastbootd: could not release dynamic partitions.\n");
      PartitionManager.Setup_Super_Devices();
-@@ -1220,6 +1230,30 @@ bool RecoveryCancelSideload() {
+@@ -1220,6 +1230,35 @@ bool RecoveryCancelSideload() {
    return CancelAdbSideload();
  }
  
@@ -41,15 +41,20 @@ index df55229..8253ac7 100644
 +  property_set("aera.release.mounts", "0");
 +  usleep(20000);
 +  property_set("aera.release.mounts", "1");
-+  for (int attempt = 0; attempt < 50; ++attempt) {
++  // release-mounts.sh stops four services, sleeps, then unmounts three
++  // mounts; one second was short enough that a busy boot timed the wait out.
++  for (int attempt = 0; attempt < 100; ++attempt) {
 +    if (android::base::GetBoolProperty("aera.mounts.released", false)) return;
-+    usleep(20000);
++    usleep(50000);
 +  }
 +  LOGERR("AERA install: /vendor release timed out; install may fail\n");
 +  // release-mounts detaches /vendor lazily when the mapping is pinned. TWRP's
 +  // installer still tries a plain umount from its cached mount state and then
 +  // aborts with "Failed to unmount Vendor" (EBUSY), so skip its own step: the
 +  // installers that need /vendor mount it themselves through the fstab entry.
++  // This lasts for the rest of the session: wlan-start.sh sets
++  // aera.mounts.released back to 0 whenever it remounts the vendor stack, so
++  // the next install runs this function again and either path stays correct.
 +  DataManager::SetValue(TW_UNMOUNT_VENDOR, 0);
 +  DataManager::SetValue(TW_UNMOUNT_SYSTEM, 0);
 +}
@@ -57,7 +62,7 @@ index df55229..8253ac7 100644
  static void RestartWlanAfterInstall(bool was_up) {
    if (!was_up) return;
    WifiRequest request;
-@@ -1235,6 +1269,7 @@ int RecoveryRunSideload() {
+@@ -1235,6 +1274,7 @@ int RecoveryRunSideload() {
    const bool wlan_was_up = Wlan::IsEnabled();
    const bool mtp_was_enabled = TWFunc::Toggle_MTP(false);
    TWFunc::SetPerformanceMode(true);
@@ -65,7 +70,7 @@ index df55229..8253ac7 100644
    Device::BuiltinAction reboot_action = Device::REBOOT_BOOTLOADER;
    const int result = twrp_sideload(
        "/", &reboot_action, [](uint64_t received, uint64_t total) {
-@@ -1285,6 +1320,7 @@ int RecoveryRunJob(const JobRequest &request) {
+@@ -1285,6 +1325,7 @@ int RecoveryRunJob(const JobRequest &request) {
      return 1;
    }
    const bool wlan_was_up = Wlan::IsEnabled();

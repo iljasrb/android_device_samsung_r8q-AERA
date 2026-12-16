@@ -1,6 +1,8 @@
+diff --git a/aera_rpc/aera_engine.cpp b/aera_rpc/aera_engine.cpp
+index 905c7c5..d577356 100644
 --- a/aera_rpc/aera_engine.cpp
 +++ b/aera_rpc/aera_engine.cpp
-@@ -47,6 +47,16 @@
+@@ -47,6 +47,20 @@ std::vector<std::string> Strings(const Json::Value &args, const char *name) {
    return result;
  }
  
@@ -9,15 +11,19 @@
 +// works instead of producing the unhelpful "could not create" error.
 +std::vector<std::string> PartitionPaths(const Json::Value &args) {
 +  std::vector<std::string> result = Strings(args, "parts");
-+  for (auto &path : result)
++  for (auto &path : result) {
++    // An empty element would index past the end of the string and turn into a
++    // bare "/" partition, which then fails with a confusing error.
++    if (path.empty()) continue;
 +    if (path[0] != '/') path.insert(path.begin(), '/');
++  }
 +  return result;
 +}
 +
  Json::Value Volumes(const std::vector<Volume> &volumes, bool mounted_state) {
    Json::Value result(Json::objectValue);
    Json::Value items(Json::arrayValue);
-@@ -124,7 +134,7 @@
+@@ -124,7 +138,7 @@ int Install(const Request &request, EventSink &events) {
  }
  
  int Backup(const Request &request, EventSink &events) {
@@ -26,7 +32,7 @@
    if (partitions.empty()) return Fail(events, "missing_partitions", "Backup requires at least one partition", 2);
    JobRequest job;
    job.job = Job::kBackup;
-@@ -145,7 +155,7 @@
+@@ -145,7 +159,7 @@ int Restore(const Request &request, EventSink &events) {
      if (!name.empty()) folder = aeraui::RecoveryBackupRoot() + "/" + name;
    }
    if (folder.empty()) return Fail(events, "missing_backup", "Restore requires a backup name or path", 2);
@@ -35,7 +41,7 @@
    if (partitions.empty()) {
      for (const auto &volume : aeraui::RecoveryRestoreVolumes(folder))
        if (volume.path != "ADB Backup") partitions.push_back(volume.path);
-@@ -161,7 +171,7 @@
+@@ -161,7 +175,7 @@ int Restore(const Request &request, EventSink &events) {
  }
  
  int Wipe(const Request &request, EventSink &events) {

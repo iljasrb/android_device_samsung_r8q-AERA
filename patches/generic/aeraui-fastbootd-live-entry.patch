@@ -1,8 +1,16 @@
 diff --git a/aeraui/core/runner.cpp b/aeraui/core/runner.cpp
-index 04582358..66eb00e0 100644
+index fbfc780..ecc3b97 100644
 --- a/aeraui/core/runner.cpp
 +++ b/aeraui/core/runner.cpp
-@@ -583,7 +597,17 @@ RunResult RunLoop(bool fastboot_mode = false,
+@@ -23,6 +23,7 @@
+ #include <string>
+ #include <thread>
+ 
++#include <android-base/properties.h>
+ #include <android/log.h>
+ #include <minuitwrp/minui.h>
+ 
+@@ -635,7 +636,28 @@ RunResult RunLoop(bool fastboot_mode = false,
                      __android_log_print(ANDROID_LOG_INFO, kLogTag,
                                          "live fastbootd mode active");
                  } else {
@@ -16,16 +24,27 @@ index 04582358..66eb00e0 100644
 +                    gModeTransitionBusy.store(false, std::memory_order_release);
 +                    __android_log_print(ANDROID_LOG_WARN, kLogTag,
 +                                        "live fastbootd failed; rebooting to cold fastbootd");
-+                    android::base::SetProperty("sys.powerctl", "reboot,fastboot");
-+                    while (true) sleep(1);
++                    // The write is what carries us into fastbootd, so retry it
++                    // a few times; a rejected property must not leave the UI
++                    // spinning here with no way back.
++                    bool requested = false;
++                    for (int attempt = 0; attempt < 5 && !requested; ++attempt) {
++                        requested = android::base::SetProperty("sys.powerctl", "reboot,fastboot");
++                        if (!requested) usleep(200000);
++                    }
++                    if (requested) {
++                        while (true) sleep(1);
++                    }
++                    __android_log_print(ANDROID_LOG_WARN, kLogTag,
++                                        "fastboot reboot was rejected; staying in recovery");
                  }
                  gModeTransitionBusy.store(false, std::memory_order_release);
                  continue;
 diff --git a/twrp.cpp b/twrp.cpp
-index f865e134..102226c8 100644
+index 0bc2293..c3b08d8 100644
 --- a/twrp.cpp
 +++ b/twrp.cpp
-@@ -148,14 +148,14 @@ static void process_fastbootd_mode() {
+@@ -149,14 +149,14 @@ static void process_fastbootd_mode() {
  #endif
  
  		gui_msg(Msg("fastboot_console_msg=Entered Fastboot mode..."));

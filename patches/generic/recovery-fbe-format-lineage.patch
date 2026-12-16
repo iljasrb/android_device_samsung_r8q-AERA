@@ -1,6 +1,8 @@
+diff --git a/partition.cpp b/partition.cpp
+index 8687b1f..5702fa8 100644
 --- a/partition.cpp
 +++ b/partition.cpp
-@@ -2292,6 +2292,8 @@
+@@ -2295,6 +2295,8 @@ bool TWPartition::Decrypt(string Password) {
  bool TWPartition::Wipe_Encryption() {
  	bool Save_Data_Media = Has_Data_Media;
  	bool ret = false;
@@ -9,21 +11,21 @@
  	std::string the_wipe_fs;
  
  	if (TWFunc::Block_Operations_Until_Reboot())
-@@ -2311,6 +2313,13 @@
+@@ -2313,6 +2315,13 @@ bool TWPartition::Wipe_Encryption() {
+ 		goto exit;
  
  	Find_Actual_Block_Device();
- 	if (!Is_Present) {
++	if (!Is_Present) {
 +		// Format_Data may have already detached the decrypted mapping before
 +		// calling us. Fall back to the raw primary device instead of bailing.
 +		Decrypted_Block_Device = "";
 +		Is_Decrypted = false;
 +		Find_Actual_Block_Device();
 +	}
-+	if (!Is_Present) {
+ 	if (!Is_Present) {
  		LOGINFO("Block device not present, cannot format %s.\n", Display_Name.c_str());
  		gui_msg(Msg(msg::kError, "unable_to_wipe=Unable to wipe {1}.")(Display_Name));
- 		return false;
-@@ -2329,6 +2338,14 @@
+@@ -2332,6 +2341,14 @@ bool TWPartition::Wipe_Encryption() {
  	Decrypted_Block_Device = "";
  	Is_Decrypted = false;
  	Is_Encrypted = false;
@@ -38,7 +40,7 @@
  
  #ifdef OF_DISPLAY_FORMAT_FILESYSTEMS_DEBUG_INFO
  	gui_print("DEBUG: Fstab_File_System=%s\n", Fstab_File_System.c_str());
-@@ -2336,7 +2353,17 @@
+@@ -2339,7 +2356,24 @@ bool TWPartition::Wipe_Encryption() {
  	gui_print("DEBUG: Format_Target_File_System=%s\n", the_wipe_fs.c_str());
  #endif
  
@@ -49,7 +51,14 @@
 +	raw_metadata_wipe = !Key_Directory.empty();
 +	if (raw_metadata_wipe) {
 +		LOGINFO("AERA: raw-wiping metadata-encrypted data; Android/vold will format it on first boot\n");
-+		wiped = TWFunc::Exec_Cmd("/system/bin/blkdiscard -f " + Actual_Block_Device) == 0;
++		// Same sequence as aera-format-pending.sh and AOSP's
++		// wipe_block_device(): secure discard, discard, and only if both fail a
++		// zeroed superblock. Which blkdiscard flags are supported differs
++		// between toybox builds, so one spelling cannot be relied on.
++		wiped = TWFunc::Exec_Cmd("blkdiscard -s " + Actual_Block_Device) == 0 ||
++		        TWFunc::Exec_Cmd("blkdiscard " + Actual_Block_Device) == 0 ||
++		        TWFunc::Exec_Cmd("dd if=/dev/zero of=" + Actual_Block_Device +
++		                         " bs=4096 count=1") == 0;
 +	} else {
 +		wiped = Wipe(the_wipe_fs);
 +	}
@@ -57,7 +66,7 @@
  		Has_Data_Media = Save_Data_Media;
  		DataManager::SetValue(TW_IS_ENCRYPTED, 0);
  #ifndef TW_OEM_BUILD
-@@ -2353,7 +2380,7 @@
+@@ -2356,7 +2390,7 @@ bool TWPartition::Wipe_Encryption() {
  			}
  		}
  		ret = true;
@@ -66,9 +75,11 @@
  			ret = PartitionManager.Wipe_By_Path(Key_Directory);
  		if (ret) {
  			ret = base_partition->PostWipeEncryption();
+diff --git a/partitionmanager.cpp b/partitionmanager.cpp
+index d04b64a..e2bc5c6 100755
 --- a/partitionmanager.cpp
 +++ b/partitionmanager.cpp
-@@ -2468,11 +2468,14 @@
+@@ -2468,11 +2468,14 @@ int TWPartitionManager::Format_Data(void) {
  	}
  
  	if (ret) {

@@ -172,23 +172,31 @@ log "ipa ready"
 #    unlinking the stale socket ("Address already in use"), which leaves Wi-Fi
 #    dead until /data is wiped. Put a tmpfs over the directory so the sockets
 #    vanish with this boot.
-#    Heal entries left behind by older builds: Android recreates these
-#    runtime directories with the right label and ownership on its next boot.
-#    hostapd's config was also caught by the old recursive chown, so remove it
-#    too and let hostapd write a fresh one. Runs before the tmpfs, which would
-#    otherwise hide the real entries.
-if ! grep -q ' /data ' /proc/mounts; then
-    log "data is not mounted"
-    exit 1
+#    A locked userdata must not take the radio down with it: the backend starts
+#    this script after decryption, but recovery still needs Wi-Fi while /data is
+#    absent (updater, installer downloads) and after a wipe. When /data is not
+#    mounted the same tmpfs goes over a ramdisk-backed directory, so the sockets
+#    are private to this boot in both cases.
+if grep -q ' /data ' /proc/mounts; then
+    # Heal entries left behind by older builds: Android recreates these
+    # runtime directories with the right label and ownership on its next boot.
+    # hostapd's config was also caught by the old recursive chown, so remove it
+    # too and let hostapd write a fresh one. Runs before the tmpfs, which would
+    # otherwise hide the real entries.
+    rm -rf /data/vendor/wifi/sockets /data/vendor/wifi/wpa \
+           /data/vendor/wifi/hostapd 2>/dev/null
+    log "data mounted; stale wifi state removed"
+else
+    log "data is not mounted; using a ramdisk-backed wifi directory"
 fi
-rm -rf /data/vendor/wifi/sockets /data/vendor/wifi/wpa \
-       /data/vendor/wifi/hostapd 2>/dev/null
 mkdir -p /data/vendor/wifi
-grep -q ' /data/vendor/wifi tmpfs ' /proc/mounts ||
+# stat -f reads the filesystem visible at the path, so a /data mounted after a
+# previous run is noticed here instead of leaving the sockets on a hidden tmpfs.
+if [ "$(stat -f -c %T /data/vendor/wifi 2>/dev/null)" != tmpfs ]; then
     mount -t tmpfs tmpfs /data/vendor/wifi 2>>"$LOG"
-if ! grep -q ' /data/vendor/wifi tmpfs ' /proc/mounts; then
-    log "cannot mount tmpfs over /data/vendor/wifi"
-    exit 1
+fi
+if [ "$(stat -f -c %T /data/vendor/wifi 2>/dev/null)" != tmpfs ]; then
+    log "cannot mount tmpfs over /data/vendor/wifi; sockets stay in the ramdisk"
 fi
 mkdir -p /data/vendor/wifi/sockets /data/vendor/wifi/wpa/sockets
 chown -R system:system /data/vendor/wifi

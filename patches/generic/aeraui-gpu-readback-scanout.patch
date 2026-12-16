@@ -1,8 +1,8 @@
 diff --git a/aeraui/core/engine.cpp b/aeraui/core/engine.cpp
-index f8a85c1..589b579 100644
+index 01dd21e..6d8262f 100644
 --- a/aeraui/core/engine.cpp
 +++ b/aeraui/core/engine.cpp
-@@ -3904,7 +3904,17 @@ private:
+@@ -3901,7 +3901,17 @@ private:
  
      if (self->gpu_accelerated_) {
        if (lv_display_flush_is_last(display)) {
@@ -22,7 +22,7 @@ index f8a85c1..589b579 100644
                                "Adreno rejected the LVGL frame");
          } else {
 diff --git a/aeraui/core/gpu_renderer.cpp b/aeraui/core/gpu_renderer.cpp
-index 8481d6c..e43dba2 100644
+index 8481d6c..a451d38 100644
 --- a/aeraui/core/gpu_renderer.cpp
 +++ b/aeraui/core/gpu_renderer.cpp
 @@ -6,11 +6,10 @@
@@ -134,7 +134,7 @@ index 8481d6c..e43dba2 100644
    egl_library_ = dlopen(kEglDriver, RTLD_NOW | RTLD_GLOBAL);
    if (egl_library_ == nullptr) {
      __android_log_print(ANDROID_LOG_WARN, kLogTag,
-@@ -128,21 +126,6 @@ bool GpuRenderer::Initialize(int32_t width, int32_t height) {
+@@ -128,21 +127,6 @@ bool GpuRenderer::Initialize(int32_t width, int32_t height) {
      Shutdown();
      return false;
    }
@@ -156,7 +156,7 @@ index 8481d6c..e43dba2 100644
  
    PFNEGLGETDISPLAYPROC get_display = nullptr;
    PFNEGLINITIALIZEPROC initialize = nullptr;
-@@ -199,8 +182,12 @@ bool GpuRenderer::Initialize(int32_t width, int32_t height) {
+@@ -199,8 +183,12 @@ bool GpuRenderer::Initialize(int32_t width, int32_t height) {
      return false;
    }
  
@@ -170,7 +170,7 @@ index 8481d6c..e43dba2 100644
    };
    const EGLint context_attributes[] = {
        EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE,
-@@ -229,131 +216,12 @@ bool GpuRenderer::Initialize(int32_t width, int32_t height) {
+@@ -229,131 +217,12 @@ bool GpuRenderer::Initialize(int32_t width, int32_t height) {
      return false;
    }
  
@@ -305,7 +305,7 @@ index 8481d6c..e43dba2 100644
        reinterpret_cast<const char*>(glGetString(GL_RENDERER)), width_, height_);
    return true;
  }
-@@ -375,23 +243,23 @@ lv_display_t* GpuRenderer::CreateDisplay(int32_t logical_width,
+@@ -375,23 +244,23 @@ lv_display_t* GpuRenderer::CreateDisplay(int32_t logical_width,
      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
      // The OpenGL texture driver does not resize itself when LVGL swaps the
@@ -336,7 +336,7 @@ index 8481d6c..e43dba2 100644
    GLenum draw_error = GL_NO_ERROR;
    bool context_lost = false;
    for (int pending = 0; pending < 16; ++pending) {
-@@ -410,14 +278,13 @@ bool GpuRenderer::Present(lv_display_t* display) {
+@@ -410,14 +279,13 @@ bool GpuRenderer::Present(lv_display_t* display) {
      if (context_lost) return false;
    } else draw_failures = 0;
  
@@ -354,7 +354,7 @@ index 8481d6c..e43dba2 100644
    lv_opengles_render_display_texture(display, false, false);
    glFinish();
    const GLenum present_error = glGetError();
-@@ -428,10 +295,36 @@ bool GpuRenderer::Present(lv_display_t* display) {
+@@ -428,10 +296,42 @@ bool GpuRenderer::Present(lv_display_t* display) {
                            "scanout composition error: %#x", present_error);
      return false;
    }
@@ -371,8 +371,14 @@ index 8481d6c..e43dba2 100644
 +                row_pixels * static_cast<size_t>(height_));
 +  } else {
 +    // The KMS buffer pitch is padded; stage one frame and copy it row by row.
-+    if (readback_ == nullptr)
-+      readback_ = static_cast<uint8_t*>(std::malloc(row_bytes * height_));
++    // The staging buffer has to grow with the display: a rotation or a mode
++    // change alters the pitch, and reusing the first allocation overran it.
++    const size_t needed = row_bytes * static_cast<size_t>(height_);
++    if (readback_size_ < needed) {
++      std::free(readback_);
++      readback_ = static_cast<uint8_t*>(std::malloc(needed));
++      readback_size_ = readback_ != nullptr ? needed : 0;
++    }
 +    if (readback_ == nullptr) return false;
 +    glReadPixels(0, 0, width_, height_, GL_RGBA, GL_UNSIGNED_BYTE, readback_);
 +    SwapRedBlue(reinterpret_cast<uint32_t*>(readback_),
@@ -394,7 +400,7 @@ index 8481d6c..e43dba2 100644
    return true;
  }
  
-@@ -445,15 +338,6 @@ void GpuRenderer::Shutdown() {
+@@ -445,15 +345,6 @@ void GpuRenderer::Shutdown() {
                     static_cast<EGLContext>(egl_context_));
      if (driver_initialized_)
        lv_opengles_deinit();
@@ -410,7 +416,7 @@ index 8481d6c..e43dba2 100644
      eglMakeCurrent(static_cast<EGLDisplay>(egl_display_), EGL_NO_SURFACE,
                     EGL_NO_SURFACE, EGL_NO_CONTEXT);
    }
-@@ -468,43 +352,22 @@ void GpuRenderer::Shutdown() {
+@@ -468,43 +359,23 @@ void GpuRenderer::Shutdown() {
      if (eglTerminate != nullptr)
        eglTerminate(static_cast<EGLDisplay>(egl_display_));
    }
@@ -435,6 +441,7 @@ index 8481d6c..e43dba2 100644
 -    dlclose(nativewindow_library_);
 +  std::free(readback_);
 +  readback_ = nullptr;
++  readback_size_ = 0;
  
    egl_library_ = nullptr;
    gles_library_ = nullptr;
@@ -457,7 +464,7 @@ index 8481d6c..e43dba2 100644
  }
  
 diff --git a/aeraui/core/gpu_renderer.hpp b/aeraui/core/gpu_renderer.hpp
-index 9a6bc49..211091f 100644
+index 9a6bc49..5ea650e 100644
 --- a/aeraui/core/gpu_renderer.hpp
 +++ b/aeraui/core/gpu_renderer.hpp
 @@ -10,13 +10,14 @@
@@ -480,7 +487,7 @@ index 9a6bc49..211091f 100644
  class GpuRenderer final {
   public:
    GpuRenderer() = default;
-@@ -27,27 +28,23 @@ class GpuRenderer final {
+@@ -27,27 +28,24 @@ class GpuRenderer final {
  
    bool Initialize(int32_t width, int32_t height);
    lv_display_t* CreateDisplay(int32_t logical_width, int32_t logical_height);
@@ -504,6 +511,7 @@ index 9a6bc49..211091f 100644
 -  AHardwareBuffer* hardware_buffers_[2] = {nullptr, nullptr};
 -  gr_surface scanouts_[2] = {nullptr, nullptr};
 +  uint8_t* readback_ = nullptr;
++  size_t readback_size_ = 0;
    int32_t width_ = 0;
    int32_t height_ = 0;
    int32_t logical_width_ = 0;
