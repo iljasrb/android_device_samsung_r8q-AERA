@@ -36,7 +36,7 @@ index 6d7b66b..df55229 100644
    RecoveryFinishSideload();
    RestartWlanAfterInstall(wlan_was_up);
 diff --git a/twrp-functions.cpp b/twrp-functions.cpp
-index 6f2e60f..4fc00c2 100755
+index 6f2e60f..9581a90 100755
 --- a/twrp-functions.cpp
 +++ b/twrp-functions.cpp
 @@ -21,6 +21,7 @@
@@ -59,7 +59,7 @@ index 6f2e60f..4fc00c2 100755
      // AVB20
      Patch_AVB20(true);
      usleep(4096);
-@@ -2381,6 +2387,155 @@ void TWFunc::Disable_Stock_Recovery_Replace(void)
+@@ -2381,6 +2387,228 @@ void TWFunc::Disable_Stock_Recovery_Replace(void)
           Disable_Stock_Recovery_Replace_Func();           
           PartitionManager.UnMount_By_Path(PartitionManager.Get_Android_Root_Path(), false);
       }
@@ -87,10 +87,70 @@ index 6f2e60f..4fc00c2 100755
 +      (Aera_Force_Deactivate_Process != 1))
 +    return false;
 +
-+  // Do not probe /vendor here: AOSPA's vendor is erofs and the recovery's
-+  // /vendor fstab entry may not mount it. The dummy is harmless when the ROM
-+  // has no vendor_flash_recovery service, and prevents the service when it
-+  // does.
++  // Writing the override into /system changes blocks that verified boot
++  // covers, so only do it when the ROM really has the service that reflashes
++  // the recovery partition. Read the vendor read-only and look for the
++  // definition; when it is absent the system is left untouched.
++  const char *vendor_point = "/mnt/aera-vendor-ro";
++  mkdir(vendor_point, 0755);
++  bool vendor_mounted = false;
++  for (const char *candidate : {"/dev/block/mapper/vendor", "/dev/block/by-name/vendor",
++                                "/dev/block/bootdevice/by-name/vendor"})
++    {
++      if (!Path_Exists(candidate)) continue;
++      // AOSPA's vendor is erofs; ext4 covers the ROMs that ship a plain vendor.
++      for (const char *fstype : {"erofs", "ext4"})
++        if (mount(candidate, vendor_point, fstype, MS_RDONLY, "") == 0)
++          {
++            vendor_mounted = true;
++            break;
++          }
++      if (vendor_mounted) break;
++    }
++  if (!vendor_mounted)
++    {
++      LOGINFO("AERA vendor flash_recovery: cannot mount the vendor read-only; "
++              "leaving the system alone\n");
++      return false;
++    }
++  bool rom_has_service = false;
++  {
++    const std::string init_dir = std::string(vendor_point) + "/etc/init";
++    DIR *dir = opendir(init_dir.c_str());
++    if (dir != NULL)
++      {
++        struct dirent *entry;
++        while (!rom_has_service && (entry = readdir(dir)) != NULL)
++          {
++            const size_t len = strlen(entry->d_name);
++            if (len < 3 || strcmp(entry->d_name + len - 3, ".rc") != 0) continue;
++            const std::string path = init_dir + "/" + entry->d_name;
++            int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
++            if (fd < 0) continue;
++            std::string content;
++            char buffer[4096];
++            ssize_t count;
++            while ((count = read(fd, buffer, sizeof(buffer))) > 0)
++              content.append(buffer, count);
++            close(fd);
++            if (content.find("service vendor_flash_recovery") != std::string::npos)
++              rom_has_service = true;
++          }
++        closedir(dir);
++      }
++  }
++  if (umount(vendor_point) != 0)
++    {
++      LOGINFO("AERA vendor flash_recovery: umount %s failed, detaching\n", vendor_point);
++      umount2(vendor_point, MNT_DETACH);
++    }
++  if (!rom_has_service)
++    {
++      LOGINFO("AERA vendor flash_recovery: the ROM defines no vendor_flash_recovery "
++              "service; nothing to mask\n");
++      return false;
++    }
++
 +  std::string block;
 +  TWPartition *system = PartitionManager.Find_Partition_By_Path("/system");
 +  if (system != NULL && !system->Actual_Block_Device.empty())
@@ -159,15 +219,28 @@ index 6f2e60f..4fc00c2 100755
 +  // half-written file, must not make the reboot hook believe the ROM is guarded.
 +  const std::string file =
 +      init_dir + "/zz_aera_disable_vendor_flash_recovery.rc";
-+  // The whole file is ours, so compare it exactly: a comment that happens to
-+  // mention the service name, or a file left half written, must not count.
++  // The whole file is ours, so compare it byte for byte, newlines included: a
++  // comment that happens to mention the service name, or a file left half
++  // written, must not count. TWFunc::read_file() joins the lines without their
++  // newlines, which would accept "service vendor_flash_recovery /system/bin/true
++  // class core" as correct, so read the file raw.
++  auto read_raw = [](const std::string &path, std::string &out) {
++    out.clear();
++    // O_NOFOLLOW: never write through, or read from, a symlink planted in the
++    // init directory.
++    int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
++    if (fd < 0) return false;
++    char buffer[4096];
++    ssize_t count;
++    while ((count = read(fd, buffer, sizeof(buffer))) > 0) out.append(buffer, count);
++    const bool ok = (count == 0);
++    close(fd);
++    return ok;
++  };
 +  auto override_installed = [&]() {
 +    std::string content;
-+    if (read_file(file, content) != 0) return false;
-+    std::string wanted(override_text, sizeof(override_text) - 1);
-+    // read_file() drops the newlines, so compare with them dropped as well.
-+    wanted.erase(std::remove(wanted.begin(), wanted.end(), '\n'), wanted.end());
-+    return content == wanted;
++    if (!read_raw(file, content)) return false;
++    return content == std::string(override_text, sizeof(override_text) - 1);
 +  };
 +
 +  bool masked = override_installed();

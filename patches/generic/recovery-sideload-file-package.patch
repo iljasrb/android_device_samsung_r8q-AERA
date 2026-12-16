@@ -1,0 +1,165 @@
+diff --git a/fuse_sideload/fuse_sideload.cpp b/fuse_sideload/fuse_sideload.cpp
+index 07cbe96..d860652 100644
+--- a/fuse_sideload/fuse_sideload.cpp
++++ b/fuse_sideload/fuse_sideload.cpp
+@@ -244,7 +244,13 @@ static int fetch_block(fuse_data* fd, uint64_t block) {
+     memset(fd->block_data + fetch_size, 0, fd->block_size - fetch_size);
+   }
+ 
++  // The buffer is about to be overwritten, so drop the cached block first: a
++  // reader must never treat the half-written contents as the block that was
++  // fetched before.
++  fd->curr_block = static_cast<uint32_t>(-1);
+   if (!fd->provider->ReadBlockAlignedData(fd->block_data, fetch_size, block)) {
++    fprintf(stderr, "sideload block %u (%u bytes) could not be served by the host\n",
++            static_cast<unsigned int>(block), fetch_size);
+     return -EIO;
+   }
+ 
+diff --git a/minadbd/fuse_adb_provider.cpp b/minadbd/fuse_adb_provider.cpp
+index a23ed35..73f6734 100644
+--- a/minadbd/fuse_adb_provider.cpp
++++ b/minadbd/fuse_adb_provider.cpp
+@@ -17,8 +17,10 @@
+ #include "fuse_adb_provider.h"
+ 
+ #include <errno.h>
++#include <poll.h>
+ #include <stdio.h>
+ #include <string.h>
++#include <time.h>
+ 
+ #include <android-base/file.h>
+ 
+@@ -49,18 +51,66 @@ void FuseAdbDataProvider::ReportProgress(uint32_t start_block,
+   }
+ }
+ 
++// The host answers a block request immediately once it has the bytes. This is
++// not a transfer deadline: it only catches a transport that has silently gone
++// away, which otherwise blocks this loop forever and leaves the recovery hung
++// with the host reporting "failed to read command" long after the real fault.
++static constexpr int kHostReplyTimeoutMs = 60000;
++
++// Report the progress of the block stream every so often. When a sideload
++// aborts, the host only knows how far its own writes got; these lines say how
++// far the device got, which block was requested and whether the hash of an
++// earlier block failed to match when it was read again.
++static constexpr uint32_t kProgressLogBlocks = 512;
++
++static bool WaitForHostData(int fd, int timeout_ms) {
++  struct timespec start;
++  clock_gettime(CLOCK_MONOTONIC, &start);
++  int remaining = timeout_ms;
++  while (remaining > 0) {
++    struct pollfd pfd = {fd, POLLIN, 0};
++    int rc = poll(&pfd, 1, remaining);
++    if (rc > 0) return true;
++    if (rc == 0) return false;
++    if (errno != EINTR) return false;
++    struct timespec now;
++    clock_gettime(CLOCK_MONOTONIC, &now);
++    remaining = timeout_ms - static_cast<int>((now.tv_sec - start.tv_sec) * 1000 +
++                                             (now.tv_nsec - start.tv_nsec) / 1000000);
++  }
++  return false;
++}
++
+ bool FuseAdbDataProvider::ReadBlockAlignedData(uint8_t* buffer, uint32_t fetch_size,
+                                                uint32_t start_block) const {
+   if (!WriteFdFmt(fd_, "%08u", start_block)) {
+-    fprintf(stderr, "failed to write to adb host: %s\n", strerror(errno));
++    fprintf(stderr, "failed to request block %u from adb host: %s\n", start_block,
++            strerror(errno));
++    return false;
++  }
++
++  if (!WaitForHostData(fd_, kHostReplyTimeoutMs)) {
++    fprintf(stderr,
++            "adb host sent no data for block %u within %d ms (%llu bytes served so far); "
++            "treating the transfer as lost\n",
++            start_block, kHostReplyTimeoutMs,
++            static_cast<unsigned long long>(received_bytes_));
+     return false;
+   }
+ 
+   if (!ReadFdExactly(fd_, buffer, fetch_size)) {
+-    fprintf(stderr, "failed to read from adb host: %s\n", strerror(errno));
++    fprintf(stderr, "failed to read block %u (%u bytes) from adb host: %s\n", start_block,
++            fetch_size, strerror(errno));
+     return false;
+   }
+ 
++  if (++blocks_read_ % kProgressLogBlocks == 0) {
++    fprintf(stderr, "sideload served %llu blocks, %llu of %llu bytes\n",
++            static_cast<unsigned long long>(blocks_read_),
++            static_cast<unsigned long long>(received_bytes_),
++            static_cast<unsigned long long>(file_size_));
++  }
++
+   ReportProgress(start_block, fetch_size);
+   return true;
+ }
+diff --git a/minadbd/fuse_adb_provider.h b/minadbd/fuse_adb_provider.h
+index 748c34e..7adbe41 100755
+--- a/minadbd/fuse_adb_provider.h
++++ b/minadbd/fuse_adb_provider.h
+@@ -50,4 +50,6 @@ class FuseAdbDataProvider : public FuseDataProvider {
+   mutable std::vector<uint8_t> seen_blocks_;
+   mutable uint64_t received_bytes_ = 0;
+   mutable uint32_t reported_percent_ = UINT32_MAX;
++  // How many block requests the host has answered, for the progress log.
++  mutable uint64_t blocks_read_ = 0;
+ };
+diff --git a/twrpinstall/package.cpp b/twrpinstall/package.cpp
+index ba1d5df..b2e0d42 100755
+--- a/twrpinstall/package.cpp
++++ b/twrpinstall/package.cpp
+@@ -248,7 +248,11 @@ ZipArchiveHandle FilePackage::GetZipArchiveHandle() {
+     return zip_handle_;
+   }
+ 
+-  if (auto err = OpenArchiveFd(fd_.get(), path_.c_str(), &zip_handle_); err != 0) {
++  // assume_ownership=false: the fd belongs to this FilePackage. Letting the
++  // archive close it would close it twice, and the second close can hit a file
++  // descriptor that another thread has opened in the meantime.
++  if (auto err = OpenArchiveFd(fd_.get(), path_.c_str(), &zip_handle_,
++                               /*assume_ownership=*/false); err != 0) {
+     LOG(ERROR) << "Can't open package" << path_ << " : " << ErrorCodeString(err);
+     return nullptr;
+   }
+diff --git a/twrpinstall/twinstall.cpp b/twrpinstall/twinstall.cpp
+index 1e1c39c..6acc247 100755
+--- a/twrpinstall/twinstall.cpp
++++ b/twrpinstall/twinstall.cpp
+@@ -59,6 +59,7 @@
+ #include "otautil/sysutil.h"
+ #include <ziparchive/zip_archive.h>
+ #include "twinstall/install.h"
++#include "fuse_sideload.h"
+ #include "twinstall/verifier.h"
+ #include "variables.h"
+ #include "splash_preservation.hpp"
+@@ -790,7 +791,21 @@ static int InstallZipImpl(const char *path, int *wipe_cache, bool check_for_dige
+ 
+   DataManager::SetProgress(0);
+ 
+-	auto package = Package::CreateMemoryPackage(path);
++	// A package served over the sideload FUSE channel must not be mapped into
++	// memory: the provider answers with EIO when the host cannot serve a block
++	// (a lost USB transfer, a block whose hash does not match on a reread), and a
++	// faulting file mapping then kills recovery with SIGBUS instead of failing the
++	// install. Reading through the file descriptor turns the same failure into a
++	// normal read error that the installer reports. The rest of the packages are
++	// local files and keep the mapping, which is faster.
++	std::unique_ptr<Package> package;
++	if (path != NULL && strcmp(path, FUSE_SIDELOAD_HOST_PATHNAME) == 0) {
++		LOGINFO("Reading the sideload package through its file descriptor\n");
++		package = Package::CreateFilePackage(
++			path, std::bind(&DataManager::SetProgress, std::placeholders::_1));
++	} else {
++		package = Package::CreateMemoryPackage(path);
++	}
+ 	if (!package) {
+ 		return INSTALL_CORRUPT;
+ 	}

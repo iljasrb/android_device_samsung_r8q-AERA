@@ -1,35 +1,97 @@
 diff --git a/partition.cpp b/partition.cpp
-index 8f4feef..8951c98 100644
+index 8f4feef..0ff8ec5 100644
 --- a/partition.cpp
 +++ b/partition.cpp
-@@ -1639,8 +1639,30 @@ bool TWPartition::Is_File_System_Writable(void) {
+@@ -1639,8 +1639,82 @@ bool TWPartition::Is_File_System_Writable(void) {
  	return (access(test_path.c_str(), W_OK) == 0);
  }
  
 +// make_f2fs leaves userdata checkpoint-disabled; while that flag is set the
 +// kernel rolls back to an old checkpoint, so recovery shows stale content and
-+// loses its own writes on the next boot. The mount table is read line by line
-+// because TWFunc::read_file(string&) concatenates the lines, and this has to
-+// run even when another component already mounted /data: Mount() returns early
-+// in that case, which is exactly how the flag survived. Nothing is cached, so a
-+// data wipe that recreates the filesystem is caught by the next call.
-+static void Enable_Data_Checkpoints(const string &mount_point,
-+                                    const string &file_system) {
-+	if (mount_point != "/data" || file_system != "f2fs") return;
++// loses its own writes on the next boot. Two things matter here.
++//
++// The mount table is parsed from /proc/mounts rather than from the cached
++// partition state: Mount() returns early when another component already mounted
++// the partition, which is exactly how the flag survived.
++//
++// The remount keeps the option string the kernel already applied and only
++// swaps the checkpoint token. A bare "remount,checkpoint=enable" drops every
++// other option on some mount(1) implementations, and a filesystem whose
++// checkpoint is owned by Android's vold (a rollback in progress) must not be
++// touched at all: committing that state from recovery would silently undo the
++// rollback.
++// Whoever boots Android after flashing this recovery needs the Wi-Fi state the
++// old build left in the real /data repaired, and that used to happen only when
++// the user enabled recovery Wi-Fi. Run the repair once per recovery boot, from
++// the one place every path goes through: mounting userdata, whether the decrypt
++// path, an installer or the file manager got here first. The script itself does
++// nothing without /data, and it skips the directories when the WLAN tmpfs
++// overlay is over them.
++static void Heal_Wlan_Data_State() {
++	static bool healed = false;
++	if (healed) return;
++	healed = true;
++	if (TWFunc::Exec_Cmd("/system/bin/sh /system/bin/heal-wlan-state.sh") != 0)
++		LOGINFO("The Wi-Fi state repair reported a problem; see /tmp/heal-wlan.log\n");
++}
++
++static void Repair_Userdata_Checkpoint(const string &mount_point) {
++	if (mount_point != "/data") return;
++	if (TWFunc::Path_Exists("/metadata/vold/checkpoint")) {
++		LOGINFO("Leaving the userdata checkpoint to vold: /metadata/vold/checkpoint exists\n");
++		return;
++	}
 +	vector<string> mounts;
 +	if (TWFunc::read_file("/proc/mounts", mounts) != 0) return;
 +	for (auto &line : mounts) {
-+		if (line.find(" /data f2fs ") == string::npos) continue;
-+		if (line.find("checkpoint=disable") == string::npos) continue;
-+		if (TWFunc::Exec_Cmd("mount -o remount,checkpoint=enable /data") != 0)
-+			LOGINFO("Unable to enable userdata checkpoints\n");
++		// <device> <mount point> <fstype> <options> <dump> <pass>
++		vector<string> fields;
++		string field;
++		istringstream stream(line);
++		while (stream >> field) fields.push_back(field);
++		if (fields.size() < 4) continue;
++		if (fields[1] != mount_point || fields[2] != "f2fs") continue;
++		if (fields[3].find("checkpoint=disable") == string::npos) return;  // already fine
++		string options = fields[3];
++		const string disable = "checkpoint=disable";
++		const size_t at = options.find(disable);
++		options.replace(at, disable.size(), "checkpoint=enable");
++		if (mount(NULL, mount_point.c_str(), "f2fs", MS_REMOUNT, options.c_str()) != 0) {
++			LOGINFO("Unable to enable userdata checkpoints: %s\n", strerror(errno));
++			return;
++		}
++		// Prove it: an unchanged mount entry means the remount was accepted and
++		// silently ignored, which would leave recovery writing into a checkpoint
++		// that the kernel rolls back.
++		vector<string> after;
++		if (TWFunc::read_file("/proc/mounts", after) != 0) return;
++		for (auto &entry : after)
++			if (entry.find(" " + mount_point + " f2fs ") != string::npos &&
++			    entry.find("checkpoint=enable") != string::npos) {
++				LOGINFO("Enabled userdata checkpoints\n");
++				return;
++			}
++		LOGINFO("The remount did not enable userdata checkpoints\n");
 +		return;
 +	}
 +}
 +
  bool TWPartition::Mount(bool Display_Error) {
    if (Current_File_System == "fuse.pc") return Is_Mounted();
-+	Enable_Data_Checkpoints(Mount_Point, Current_File_System);
++	// Covers the partition another component mounted before us: Mount() returns
++	// early below, which is how a checkpoint-disabled userdata survived.
++	Repair_Userdata_Checkpoint(Mount_Point);
++	Heal_Wlan_Data_State();
  	int exfat_mounted = 0;
  	unsigned int flags = Mount_Flags;
  	string mount_fs = "";
+@@ -1806,6 +1880,9 @@ exit:
+ 		if (!Bind_Mount(false))
+ 			return false;
+ 	}
++	// A userdata we just mounted can carry the flag as well.
++	Repair_Userdata_Checkpoint(Mount_Point);
++	Heal_Wlan_Data_State();
+ 	return true;
+ }
+ 

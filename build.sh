@@ -432,11 +432,14 @@ patch_repo "$recovery_mod" \
     "$root_dir/patches/generic/aeraui-update-catalog-mirror.patch" \
     aeraui/features/update/update_manager.cpp 'rom.flac.moe/r8q/recovery/aera/catalog.json'
 
-# Sideload serves the package over FUSE, which has no random access; the zip
-# installer aborted mid-package. Stage it in tmpfs first.
+# Sideload serves the package over FUSE. The installer used to map the whole
+# package into memory, so a block the host could not serve killed recovery with
+# SIGBUS instead of failing the install, and a stalled host blocked the block
+# loop forever. Read the package through its file descriptor and bound the wait
+# for each block.
 patch_repo "$recovery_mod" \
-    "$root_dir/patches/generic/recovery-sideload-stage-package.patch" \
-    twrpinstall/adb_install.cpp 'kLocalPackage'
+    "$root_dir/patches/generic/recovery-sideload-file-package.patch" \
+    twrpinstall/twinstall.cpp 'Reading the sideload package through its file descriptor'
 
 # Samsung/Lineage vendor init restores /vendor/etc/recovery.img when
 # persist.vendor.recovery_update is true. Third-party OTAs set that property,
