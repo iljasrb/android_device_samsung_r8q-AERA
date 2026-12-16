@@ -45,6 +45,19 @@ APNHLOS=/tmp/apnhlos
 LIBKT=/tmp/libkt
 FW=/vendor/firmware_mnt
 
+# The ROM's vendor must not be mounted at /vendor while this script runs. Every
+# config below is written into the recovery's own /vendor, and the Qualcomm
+# config and MAC files are also written there by the backend: on the real
+# partition they would change Android's Wi-Fi identity. An installer can leave
+# that mount behind, so release it before anything else runs.
+if grep -q ' /vendor ' /proc/mounts; then
+    log "releasing a /vendor mount left by an installer"
+    umount /vendor 2>>"$LOG" || umount -l /vendor 2>>"$LOG"
+    if grep -q ' /vendor ' /proc/mounts; then
+        log "the /vendor mount is still there; it will not be written to"
+    fi
+fi
+
 # Already up: just make sure the supplicant is running.
 if [ -e /sys/class/net/wlan0 ]; then
     log "wlan0 already present"
@@ -127,10 +140,6 @@ log "efs/persist mounted"
 #    vendor must not be mounted at /vendor here: writing the supplicant configs
 #    and the MAC file into the real vendor partition would change Android's
 #    Wi-Fi identity, so a leftover mount from an installer is released first.
-if grep -q ' /vendor ' /proc/mounts; then
-    log "releasing a /vendor mount left by an installer"
-    umount /vendor 2>>"$LOG" || umount -l /vendor 2>>"$LOG"
-fi
 mkdir -p /vendor/etc/wifi /etc/firmware/wlan /tmp/recovery
 cp -f "$VENDOR/etc/wifi/WCNSS_qcom_cfg.ini" /vendor/etc/wifi/ 2>>"$LOG"
 cp -f "$VENDOR/etc/wifi/WCNSS_qcom_cfg.ini" /etc/firmware/wlan/ 2>>"$LOG"
@@ -189,35 +198,31 @@ log "ipa ready"
 # 7. cnss-daemon needs its socket directory before it can bind
 #    cnss_user_server, but it must never touch real /data: files created here
 #    carry recovery's SELinux label, and Android's cnss-daemon is then denied
-#    unlinking the stale socket ("Address already in use"), which leaves Wi-Fi
-#    dead until /data is wiped. Put a tmpfs over the directory so the sockets
-#    vanish with this boot.
-#    Android's own Wi-Fi stack must survive this: a socket, a config or a
-#    directory left behind by recovery carries recovery's SELinux label, and the
-#    wifi uid is then denied access, which used to leave Wi-Fi, hotspot and
-#    networking dead in Android until /data was wiped. Nothing below may write
-#    into the real /data except removing those runtime directories.
+#    unlinking the stale socket ("Address already in use"), which leaves Wi-Fi,
+#    hotspot and networking dead in Android until /data is wiped. Put a tmpfs
+#    over the directory so the sockets vanish with this boot.
 #
-#    A locked userdata must not take the radio down with it either: the backend
-#    starts this script after decryption, but recovery still needs Wi-Fi while
-#    /data is absent (updater, installer downloads) and after a wipe. When /data
-#    is not mounted the same tmpfs goes over a ramdisk-backed directory, so the
-#    sockets are private to this boot in both cases.
+#    A locked userdata must not take the radio down with it either: recovery
+#    still needs Wi-Fi while /data is absent (updater, installer downloads) and
+#    after a wipe, so when /data is not mounted the same tmpfs goes over a
+#    ramdisk-backed directory.
+#
+#    Everything below is gated on data_isolated: without the overlay proved to
+#    be ours, the daemons are not started at all, because a single socket in the
+#    real /data is what breaks Android's Wi-Fi until the phone is wiped.
+data_isolated=0
 if grep -q ' /data ' /proc/mounts; then
-    # Heal entries left behind by older builds: Android recreates these
-    # runtime directories with the right label and ownership on its next boot.
-    # hostapd's config was also caught by the old recursive chown, so remove it
-    # too and let hostapd write a fresh one. Runs before the tmpfs, which would
-    # otherwise hide the real entries.
-    rm -rf /data/vendor/wifi/sockets /data/vendor/wifi/wpa \
-           /data/vendor/wifi/hostapd 2>/dev/null
-    log "data mounted; stale wifi state removed"
+    # Heal entries left behind by older builds, which the old recursive chown
+    # left owned by the wrong user with recovery's label. Only the socket
+    # directories: they are runtime state that Android recreates. hostapd's
+    # directory holds Android's hotspot configuration and is left untouched (the
+    # overlay hides it for this session anyway).
+    rm -rf /data/vendor/wifi/sockets /data/vendor/wifi/wpa 2>/dev/null
+    log "data mounted; stale wifi sockets removed"
 else
     log "data is not mounted; using a ramdisk-backed wifi directory"
 fi
 mkdir -p /data/vendor/wifi
-# stat -f reads the filesystem visible at the path, so a /data mounted after a
-# previous run is noticed here instead of leaving the sockets on a hidden tmpfs.
 if [ "$(stat -f -c %T /data/vendor/wifi 2>/dev/null)" != tmpfs ]; then
     # A tmpfs of ours that is no longer visible means /data was decrypted after
     # the daemons had already bound their sockets in it; they keep the old
@@ -231,68 +236,77 @@ if [ "$(stat -f -c %T /data/vendor/wifi 2>/dev/null)" != tmpfs ]; then
     fi
     mount -t tmpfs tmpfs /data/vendor/wifi 2>>"$LOG"
 fi
-
-if [ "$(stat -f -c %T /data/vendor/wifi 2>/dev/null)" = tmpfs ]; then
+# Prove the overlay is the one this script mounted: the sentinel lives inside
+# it, so a /data mounted afterwards hides both and the check fails. A tmpfs that
+# belongs to someone else would pass a bare "is it tmpfs" test.
+: > /data/vendor/wifi/.aera-wifi-tmpfs 2>>"$LOG"
+if [ -f /data/vendor/wifi/.aera-wifi-tmpfs ] &&
+   [ "$(stat -f -c %T /data/vendor/wifi 2>/dev/null)" = tmpfs ]; then
+    data_isolated=1
     mkdir -p /data/vendor/wifi/sockets /data/vendor/wifi/wpa/sockets
     chown -R system:system /data/vendor/wifi
     chmod 0770 /data/vendor/wifi/sockets
     chmod 0777 /data/vendor/wifi/wpa/sockets
-    # Leave /data/vendor/conn alone: it belongs to Android's Wi-Fi stack and
-    # recovery has no writer for it. Recursively chowning it to system can break
-    # the wifi uid's access.
     log "wifi dirs ready"
 else
-    # Without the tmpfs every file the daemons create would land in the real
-    # /data. Leave the partition untouched and go on without the radio; the
-    # audio work at the end of this script does not need it.
-    log "cannot mount a tmpfs over /data/vendor/wifi; leaving /data alone"
-    rm -rf /data/vendor/wifi/sockets /data/vendor/wifi/wpa 2>/dev/null
+    log "cannot isolate /data/vendor/wifi behind a tmpfs; not using the radio"
 fi
 
 # macloader keeps its notes in /data/vendor/conn as the wifi user (the Skyward
 # r8q bring-up creates it the same way). It sits outside the wifi directory, so
-# it gets its own tmpfs for the same reason: recovery must not plant inodes in
-# the real /data. Without it macloader still writes /sys/wifi/mac_addr, so a
-# failure here is not fatal.
-mkdir -p /data/vendor/conn
-if [ "$(stat -f -c %T /data/vendor/conn 2>/dev/null)" != tmpfs ]; then
-    mount -t tmpfs tmpfs /data/vendor/conn 2>>"$LOG"
+# it gets its own overlay and its own sentinel. Without it macloader still
+# writes /sys/wifi/mac_addr, so a failure here is not fatal.
+conn_isolated=0
+if [ "$data_isolated" = 1 ]; then
+    mkdir -p /data/vendor/conn
+    if [ "$(stat -f -c %T /data/vendor/conn 2>/dev/null)" != tmpfs ]; then
+        mount -t tmpfs tmpfs /data/vendor/conn 2>>"$LOG"
+    fi
+    : > /data/vendor/conn/.aera-conn-tmpfs 2>>"$LOG"
+    if [ -f /data/vendor/conn/.aera-conn-tmpfs ] &&
+       [ "$(stat -f -c %T /data/vendor/conn 2>/dev/null)" = tmpfs ]; then
+        conn_isolated=1
+        chown wifi:wifi /data/vendor/conn
+        chmod 0771 /data/vendor/conn
+        log "conn dir ready"
+    else
+        log "cannot isolate /data/vendor/conn; leaving it alone"
+    fi
 fi
-if [ "$(stat -f -c %T /data/vendor/conn 2>/dev/null)" = tmpfs ]; then
-    chown wifi:wifi /data/vendor/conn
-    chmod 0771 /data/vendor/conn
-    log "conn dir ready"
-else
-    log "cannot mount a tmpfs over /data/vendor/conn; leaving it alone"
-fi
-
-# The MAC node belongs to wifi, as the phone's own init gives it.
-[ -e /sys/wifi/mac_addr ] && chown wifi:wifi /sys/wifi/mac_addr && chmod 0660 /sys/wifi/mac_addr
 
 # 8. The name service and the chip's board-data daemon. cnss-daemon looks the
 #    firmware's service up on the QRTR bus, so give the name service a moment
 #    before starting it.
-setprop ctl.start qrtr-ns
-i=0
-while [ "$(getprop init.svc.qrtr-ns)" != "running" ] && [ "$i" -lt 30 ]; do
-    sleep 0.1
-    i=$((i + 1))
-done
-setprop ctl.start cnss-daemon
-i=0
-while [ ! -e /data/vendor/wifi/sockets/cnss_user_server ] && [ "$i" -lt 100 ]; do
-    sleep 0.1
-    i=$((i + 1))
-done
 daemon_ready=0
-if [ ! -e /data/vendor/wifi/sockets/cnss_user_server ]; then
-    # Do not go on: fs_ready starts the chip's cold-boot calibration and the
-    # driver load only happens once per boot, so a load attempted without the
-    # daemon stalls cnss2 for 20 s and leaves the radio unusable until reboot.
-    log "cnss-daemon did not open its socket; not loading the driver"
+if [ "$data_isolated" = 1 ]; then
+    setprop ctl.start qrtr-ns
+    i=0
+    while [ "$(getprop init.svc.qrtr-ns)" != "running" ] && [ "$i" -lt 30 ]; do
+        sleep 0.1
+        i=$((i + 1))
+    done
+    setprop ctl.start cnss-daemon
+    i=0
+    while [ "$i" -lt 200 ]; do
+        if [ -S /data/vendor/wifi/sockets/cnss_user_server ] &&
+           [ "$(getprop init.svc.cnss-daemon)" = "running" ]; then
+            daemon_ready=1
+            break
+        fi
+        sleep 0.1
+        i=$((i + 1))
+    done
+    if [ "$daemon_ready" = 1 ]; then
+        log "cnss-daemon ready after $((i * 100))ms"
+    else
+        # Do not go on: fs_ready starts the chip's cold-boot calibration and the
+        # driver load happens once per boot, so a load attempted without the
+        # daemon stalls cnss2 for 20 s and leaves the radio unusable until
+        # reboot.
+        log "cnss-daemon did not open cnss_user_server; not loading the driver"
+    fi
 else
-    daemon_ready=1
-    log "cnss-daemon ready after $((i * 100))ms"
+    log "skipping the WLAN daemons: /data/vendor/wifi is not isolated"
 fi
 
 if [ "$daemon_ready" = 1 ]; then
@@ -302,7 +316,7 @@ if [ "$daemon_ready" = 1 ]; then
     log "fs_ready written"
 
     # 10. The MAC loader.
-    setprop ctl.start macloader
+    [ "$conn_isolated" = 1 ] && setprop ctl.start macloader
 
     # 11. Ask the resident host driver to load. The write does not return until
     #     the chip's firmware has booted, so it runs in the background.

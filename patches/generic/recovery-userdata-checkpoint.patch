@@ -1,27 +1,25 @@
 diff --git a/partition.cpp b/partition.cpp
-index 8f4feef..24e07a8 100644
+index 8f4feef..f52a874 100644
 --- a/partition.cpp
 +++ b/partition.cpp
-@@ -1799,6 +1799,25 @@ bool TWPartition::Mount(bool Display_Error) {
+@@ -1799,6 +1799,23 @@ bool TWPartition::Mount(bool Display_Error) {
  	}
  
  exit:
 +	// make_f2fs leaves userdata checkpoint-disabled; while that flag is set the
 +	// kernel rolls back to an old checkpoint, so recovery shows stale content and
-+	// loses its own writes on the next boot. Look at the /data line only (another
-+	// f2fs mount may carry the flag) and remount when it is mounted without
-+	// checkpoints. Mount() is polled, so no state is cached: a data wipe that
-+	// recreates the filesystem has to be caught by the next call.
++	// loses its own writes on the next boot. Read the mount table line by line:
++	// TWFunc::read_file(string&) concatenates the lines without any separator, so
++	// a flag on a different mount would match. Nothing is cached here, because a
++	// data wipe recreates the filesystem and the next call has to catch it.
 +	if (Mount_Point == "/data" && Current_File_System == "f2fs") {
-+		std::string mounts;
++		vector<string> mounts;
 +		if (TWFunc::read_file("/proc/mounts", mounts) == 0) {
-+			size_t pos = 0;
-+			while ((pos = mounts.find(" /data f2fs ", pos)) != std::string::npos) {
-+				size_t eol = mounts.find('\n', pos);
-+				if (eol == std::string::npos) eol = mounts.size();
-+				if (mounts.substr(pos, eol - pos).find("checkpoint=disable") != std::string::npos)
-+					TWFunc::Exec_Cmd("mount -o remount,checkpoint=enable /data");
-+				pos = eol;
++			for (auto &line : mounts) {
++				if (line.find(" /data f2fs ") == string::npos) continue;
++				if (line.find("checkpoint=disable") == string::npos) continue;
++				TWFunc::Exec_Cmd("mount -o remount,checkpoint=enable /data");
++				break;
 +			}
 +		}
 +	}

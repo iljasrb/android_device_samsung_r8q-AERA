@@ -36,7 +36,7 @@ index 6d7b66b..df55229 100644
    RecoveryFinishSideload();
    RestartWlanAfterInstall(wlan_was_up);
 diff --git a/twrp-functions.cpp b/twrp-functions.cpp
-index 6f2e60f..d148ff9 100755
+index 6f2e60f..6e377da 100755
 --- a/twrp-functions.cpp
 +++ b/twrp-functions.cpp
 @@ -21,6 +21,7 @@
@@ -59,7 +59,7 @@ index 6f2e60f..d148ff9 100755
      // AVB20
      Patch_AVB20(true);
      usleep(4096);
-@@ -2381,6 +2387,164 @@ void TWFunc::Disable_Stock_Recovery_Replace(void)
+@@ -2381,6 +2387,151 @@ void TWFunc::Disable_Stock_Recovery_Replace(void)
           Disable_Stock_Recovery_Replace_Func();           
           PartitionManager.UnMount_By_Path(PartitionManager.Get_Android_Root_Path(), false);
       }
@@ -154,49 +154,36 @@ index 6f2e60f..d148ff9 100755
 +      "    oneshot\n"
 +      "    disabled\n";
 +
-+  // An earlier run may already have written the override.
-+  bool masked = false;
-+  DIR *dir = opendir(init_dir.c_str());
-+  if (dir != NULL)
-+    {
-+      struct dirent *entry;
-+      while ((entry = readdir(dir)) != NULL)
-+        {
-+          std::string name(entry->d_name);
-+          if (name.size() <= 3 || name.compare(name.size() - 3, 3, ".rc") != 0)
-+            continue;
-+          std::string data;
-+          if (read_file(init_dir + "/" + name, data) != 0)
-+            continue;
-+          if (data.find("service vendor_flash_recovery") != std::string::npos)
-+            {
-+              masked = true;
-+              break;
-+            }
-+        }
-+      closedir(dir);
-+    }
++  // The override only counts when it is really in the file. Report protection
++  // after reading the stanza back: a comment mentioning the service name, or a
++  // half-written file, must not make the reboot hook believe the ROM is guarded.
++  const std::string file =
++      init_dir + "/zz_aera_disable_vendor_flash_recovery.rc";
++  const std::string marker = "service vendor_flash_recovery /system/bin/true";
++  auto override_installed = [&]() {
++    std::string content;
++    if (read_file(file, content) != 0) return false;
++    return content.find(marker) != std::string::npos;
++  };
 +
-+  // Write the override as its own file. Appending into another .rc's tail
-+  // slack is not worth the risk: a short write leaves a half-written service
-+  // stanza behind, and every system .rc is parsed before the vendor's anyway.
++  bool masked = override_installed();
 +  if (!masked)
 +    {
-+      const std::string file =
-+          init_dir + "/zz_aera_disable_vendor_flash_recovery.rc";
 +      int fd = open(file.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
 +      if (fd >= 0)
 +        {
 +          const ssize_t written = write(fd, override_text, sizeof(override_text) - 1);
-+          fsync(fd);
++          const bool flushed =
++              written == (ssize_t)(sizeof(override_text) - 1) && fsync(fd) == 0;
 +          close(fd);
-+          if (written == (ssize_t)(sizeof(override_text) - 1))
++          if (flushed && override_installed())
 +            {
 +              LOGINFO("AERA vendor flash_recovery: created %s\n", file.c_str());
 +              masked = true;
 +            }
 +          else
 +            {
++              LOGINFO("AERA vendor flash_recovery: could not write %s\n", file.c_str());
 +              unlink(file.c_str());
 +            }
 +        }
