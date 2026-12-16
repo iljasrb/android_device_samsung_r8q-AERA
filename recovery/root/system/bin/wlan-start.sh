@@ -78,8 +78,13 @@ marker_ok() {
 # stacked over the path has its own st_dev, and equal ids mean nothing is
 # mounted there, so a marker written now would land on the real /data.
 overlay_stacked() {
-    # $1 = the overlay path, $2 = its parent directory
-    [ "$(stat -c %d "$1" 2>/dev/null)" != "$(stat -c %d "$2" 2>/dev/null)" ]
+    # $1 = the overlay path, $2 = its parent directory.
+    # Both ids have to exist: a path that is not there yet prints nothing, and an
+    # empty value would compare unequal and claim a mount that was never stacked.
+    local child parent
+    child="$(stat -c %d "$1" 2>/dev/null)"
+    parent="$(stat -c %d "$2" 2>/dev/null)"
+    [ -n "$child" ] && [ -n "$parent" ] && [ "$child" != "$parent" ]
 }
 
 # Remove a marker that does not hold this boot's token. On a tmpfs it is the

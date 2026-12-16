@@ -103,7 +103,13 @@ fix_entry() {
 # its tmpfs overlays there. That is not the real /data: the sockets in it belong
 # to the daemons that are running right now, and there is nothing to repair.
 wifi_real=1
-if [ "$(stat -c %d /data/vendor/wifi 2>/dev/null)" != "$(stat -c %d /data/vendor 2>/dev/null)" ]; then
+# Both ids have to exist before a difference means anything: a directory that is
+# not there yet (a freshly wiped userdata, or a ROM that has not written
+# /data/vendor/wifi) makes stat print nothing, and comparing that against the
+# parent's id would report an overlay that is not there and skip the repair.
+wifi_dev="$(stat -c %d /data/vendor/wifi 2>/dev/null)"
+vendor_dev="$(stat -c %d /data/vendor 2>/dev/null)"
+if [ -n "$wifi_dev" ] && [ -n "$vendor_dev" ] && [ "$wifi_dev" != "$vendor_dev" ]; then
     wifi_real=0
     log "a tmpfs is over /data/vendor/wifi; that is the WLAN overlay, not userdata"
 fi
