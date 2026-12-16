@@ -1,8 +1,8 @@
 diff --git a/partition.cpp b/partition.cpp
-index 8f4feef..0ff8ec5 100644
+index 8f4feef..e08a2f5 100644
 --- a/partition.cpp
 +++ b/partition.cpp
-@@ -1639,8 +1639,82 @@ bool TWPartition::Is_File_System_Writable(void) {
+@@ -1639,8 +1639,95 @@ bool TWPartition::Is_File_System_Writable(void) {
  	return (access(test_path.c_str(), W_OK) == 0);
  }
  
@@ -30,6 +30,19 @@ index 8f4feef..0ff8ec5 100644
 +static void Heal_Wlan_Data_State() {
 +	static bool healed = false;
 +	if (healed) return;
++	// Mount() is called for /data long before userdata is decrypted, and the
++	// repair has nothing to do then. Only mark it done once a real /data is
++	// actually mounted, otherwise the first call at boot consumes the one
++	// attempt and the later, real mount never repairs anything.
++	vector<string> mounts;
++	if (TWFunc::read_file("/proc/mounts", mounts) != 0) return;
++	bool data_mounted = false;
++	for (auto &line : mounts)
++		if (line.find(" /data ") != string::npos) {
++			data_mounted = true;
++			break;
++		}
++	if (!data_mounted) return;
 +	healed = true;
 +	if (TWFunc::Exec_Cmd("/system/bin/sh /system/bin/heal-wlan-state.sh") != 0)
 +		LOGINFO("The Wi-Fi state repair reported a problem; see /tmp/heal-wlan.log\n");
@@ -85,7 +98,7 @@ index 8f4feef..0ff8ec5 100644
  	int exfat_mounted = 0;
  	unsigned int flags = Mount_Flags;
  	string mount_fs = "";
-@@ -1806,6 +1880,9 @@ exit:
+@@ -1806,6 +1893,9 @@ exit:
  		if (!Bind_Mount(false))
  			return false;
  	}
