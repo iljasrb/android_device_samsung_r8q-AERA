@@ -550,6 +550,7 @@ if [ "$daemon_ready" = 1 ] && [ "$cnss_lost" = 1 ]; then
     log "cnss gate failed; recovery needs a reboot before the next attempt"
 fi
 
+skip_wlan0_wait=0
 if [ "$daemon_ready" = 1 ]; then
     # 9. Tell the kernel the filesystem is ready: this starts cold-boot
     #    calibration, which the driver load below waits for. The write is checked:
@@ -575,7 +576,13 @@ if [ "$daemon_ready" = 1 ]; then
     #     the only attempt the recovery gets. Skip the load instead and say so.
     load_pid=""
     if [ "$fs_ready_ok" != 1 ]; then
-        log "not loading the driver: the calibration handshake did not happen"
+        # Nothing was loaded, so no interface is coming and the 90 s wait below
+        # would only delay the audio stack. Stop the wrapper so the backend's next
+        # enable retries the bring-up instead of finding the service "running".
+        log "not loading the driver: the calibration handshake did not happen;"
+        log "Wi-Fi can be enabled again without rebooting the recovery"
+        setprop ctl.stop wpa_supplicant
+        skip_wlan0_wait=1
     elif [ -e /dev/wlan ]; then
         ( echo ON > /dev/wlan ) >/dev/null 2>&1 &
         load_pid=$!
@@ -589,7 +596,7 @@ if [ "$daemon_ready" = 1 ]; then
     #     its own, so wait the same here. A slow load must not skip the audio and
     #     ADSP steps below: the recovery needs those even without a radio.
     i=0
-    while [ ! -e /sys/class/net/wlan0 ] && [ "$i" -lt 900 ]; do
+    while [ "$skip_wlan0_wait" = 0 ] && [ ! -e /sys/class/net/wlan0 ] && [ "$i" -lt 900 ]; do
         sleep 0.1
         i=$((i + 1))
     done

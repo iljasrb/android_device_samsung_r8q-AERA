@@ -43,8 +43,10 @@ failed=0
 # Nothing to do while userdata is not mounted: a locked or wiped /data has no
 # state to repair, and anything created in it here would carry recovery's label.
 if [ ! -d /data/vendor ]; then
-    log "/data is not mounted; nothing to heal"
-    exit 0
+    # 3 = "not visible yet": the caller must keep the attempt open. Answering 0
+    # here would look like a finished repair on a userdata that has no such tree.
+    log "/data/vendor is not reachable; leaving the repair for the next mount"
+    exit 3
 fi
 
 # The owners the phone's own init gives these entries, resolved once to numbers so
@@ -120,6 +122,17 @@ if [ "$wifi_real" = 1 ] && [ -d /data/vendor/wifi ] && [ ! -L /data/vendor/wifi 
     # includes the parent of wpa/sockets: this platform's supplicant keeps its
     # configuration in /data/vendor/wifi/wpa, so only the sockets below it go.
     for stale in /data/vendor/wifi/sockets /data/vendor/wifi/wpa/sockets; do
+        # A symlinked wpa would make the removal land wherever the link points, so
+        # only a real directory (or a socket path inside one) is touched.
+        case "$stale" in
+            */wpa/sockets)
+                if [ -L /data/vendor/wifi/wpa ]; then
+                    log "refusing to touch a symlinked /data/vendor/wifi/wpa"
+                    skipped=$((skipped + 1))
+                    continue
+                fi
+                ;;
+        esac
         if [ -e "$stale" ] || [ -L "$stale" ]; then
             if rm -rf "$stale" 2>>"$LOG"; then
                 log "removed the stale $stale"
@@ -166,19 +179,21 @@ if [ -d /data/vendor/conn ] && [ ! -L /data/vendor/conn ] &&
     fix_entry /data/vendor/conn/.ant.info "$WIFI_UID" "$WIFI_GID" 0644
 fi
 
+# A failed repair is reported first: it is a real result, while the deferred case
+# below has not looked at anything yet.
+if [ "$failed" -gt 0 ]; then
+    log "entries repaired=$repaired deleted=$deleted skipped=$skipped failed=$failed"
+    # The summary carries the detail; the status only says whether every repair
+    # went through, so the caller's log line means something.
+    exit 1
+fi
+
 # Nothing was visible: the caller must keep the attempt open. A mounted but still
 # encrypted userdata, or a ROM that has not written /data/vendor/wifi yet, lands
 # here, and consuming the one attempt would leave the damage in place.
 if [ "$wifi_real" = 1 ] && [ ! -d /data/vendor/wifi ]; then
     log "no reachable /data/vendor/wifi yet; leaving the repair for the next mount"
     exit 3
-fi
-
-if [ "$failed" -gt 0 ]; then
-    log "entries repaired=$repaired deleted=$deleted skipped=$skipped failed=$failed"
-    # The summary carries the detail; the status only says whether every repair
-    # went through, so the caller's log line means something.
-    exit 1
 fi
 log "entries repaired=$repaired deleted=$deleted skipped=$skipped"
 exit 0

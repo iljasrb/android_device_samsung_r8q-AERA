@@ -1,8 +1,16 @@
 diff --git a/partition.cpp b/partition.cpp
-index 8f4feef..c5b9f4a 100644
+index 8f4feef..b2288b7 100644
 --- a/partition.cpp
 +++ b/partition.cpp
-@@ -1639,8 +1639,106 @@ bool TWPartition::Is_File_System_Writable(void) {
+@@ -27,6 +27,7 @@
+ #include <sys/stat.h>
+ #include <sys/types.h>
+ #include <sys/vfs.h>
++#include <sys/wait.h>
+ #include <unistd.h>
+ #include <dirent.h>
+ #include <fcntl.h>
+@@ -1639,8 +1640,108 @@ bool TWPartition::Is_File_System_Writable(void) {
  	return (access(test_path.c_str(), W_OK) == 0);
  }
  
@@ -50,10 +58,12 @@ index 8f4feef..c5b9f4a 100644
 +	// The script answers 3 when it could not see the real tree yet (userdata still
 +	// encrypted, or the ROM has not written /data/vendor/wifi). Keep the attempt
 +	// open then: a later mount is exactly when the repair can do its work.
++	// Exec_Cmd returns pclose()'s wait status, not the exit code, so decode it.
 +	const int repair = TWFunc::Exec_Cmd("/system/bin/sh /system/bin/heal-wlan-state.sh");
-+	if (repair == 3)
++	const int repair_code = (repair == -1) ? -1 : WEXITSTATUS(repair);
++	if (repair_code == 3)
 +		LOGINFO("The Wi-Fi state repair will run again on the next userdata mount\n");
-+	else if (repair != 0)
++	else if (repair_code != 0)
 +		LOGINFO("The Wi-Fi state repair reported a problem; see /tmp/heal-wlan.log\n");
 +	else
 +		healed = true;
@@ -109,7 +119,7 @@ index 8f4feef..c5b9f4a 100644
  	int exfat_mounted = 0;
  	unsigned int flags = Mount_Flags;
  	string mount_fs = "";
-@@ -1806,6 +1904,9 @@ exit:
+@@ -1806,6 +1907,9 @@ exit:
  		if (!Bind_Mount(false))
  			return false;
  	}
