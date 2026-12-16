@@ -1,28 +1,35 @@
 diff --git a/partition.cpp b/partition.cpp
-index 8f4feef..f52a874 100644
+index 8f4feef..8951c98 100644
 --- a/partition.cpp
 +++ b/partition.cpp
-@@ -1799,6 +1799,23 @@ bool TWPartition::Mount(bool Display_Error) {
- 	}
+@@ -1639,8 +1639,30 @@ bool TWPartition::Is_File_System_Writable(void) {
+ 	return (access(test_path.c_str(), W_OK) == 0);
+ }
  
- exit:
-+	// make_f2fs leaves userdata checkpoint-disabled; while that flag is set the
-+	// kernel rolls back to an old checkpoint, so recovery shows stale content and
-+	// loses its own writes on the next boot. Read the mount table line by line:
-+	// TWFunc::read_file(string&) concatenates the lines without any separator, so
-+	// a flag on a different mount would match. Nothing is cached here, because a
-+	// data wipe recreates the filesystem and the next call has to catch it.
-+	if (Mount_Point == "/data" && Current_File_System == "f2fs") {
-+		vector<string> mounts;
-+		if (TWFunc::read_file("/proc/mounts", mounts) == 0) {
-+			for (auto &line : mounts) {
-+				if (line.find(" /data f2fs ") == string::npos) continue;
-+				if (line.find("checkpoint=disable") == string::npos) continue;
-+				TWFunc::Exec_Cmd("mount -o remount,checkpoint=enable /data");
-+				break;
-+			}
-+		}
++// make_f2fs leaves userdata checkpoint-disabled; while that flag is set the
++// kernel rolls back to an old checkpoint, so recovery shows stale content and
++// loses its own writes on the next boot. The mount table is read line by line
++// because TWFunc::read_file(string&) concatenates the lines, and this has to
++// run even when another component already mounted /data: Mount() returns early
++// in that case, which is exactly how the flag survived. Nothing is cached, so a
++// data wipe that recreates the filesystem is caught by the next call.
++static void Enable_Data_Checkpoints(const string &mount_point,
++                                    const string &file_system) {
++	if (mount_point != "/data" || file_system != "f2fs") return;
++	vector<string> mounts;
++	if (TWFunc::read_file("/proc/mounts", mounts) != 0) return;
++	for (auto &line : mounts) {
++		if (line.find(" /data f2fs ") == string::npos) continue;
++		if (line.find("checkpoint=disable") == string::npos) continue;
++		if (TWFunc::Exec_Cmd("mount -o remount,checkpoint=enable /data") != 0)
++			LOGINFO("Unable to enable userdata checkpoints\n");
++		return;
 +	}
- 	if (Removable)
- 		Update_Size(Display_Error);
- 
++}
++
+ bool TWPartition::Mount(bool Display_Error) {
+   if (Current_File_System == "fuse.pc") return Is_Mounted();
++	Enable_Data_Checkpoints(Mount_Point, Current_File_System);
+ 	int exfat_mounted = 0;
+ 	unsigned int flags = Mount_Flags;
+ 	string mount_fs = "";

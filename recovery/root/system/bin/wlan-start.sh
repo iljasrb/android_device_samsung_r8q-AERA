@@ -40,6 +40,32 @@ log() {
     echo "wlan-start: $*" > /dev/kmsg 2>/dev/null
 }
 
+# The audio side needs no radio: the ADSP and its protection-domain services are
+# started even when the WLAN bring-up was skipped.
+start_audio_stack() {
+    # 13. The ADSP loads its AVS shared libraries (the audio_pd modules: decoders,
+    #     fluence, ASM/ADM/AFE) from the dsp partition, which the phone's fstab
+    #     mounts at /vendor/dsp. Recovery never mounts it, so the ADSP comes up
+    #     without the ASM service and every PCM stream open fails with
+    #     ADSP_EFAILED. Mount it before boot-adsp so the modules are present when
+    #     the ADSP is brought out of reset.
+    mkdir -p /vendor/dsp
+    grep -q ' /vendor/dsp ' /proc/mounts ||
+        mount -o ro,nosuid,nodev,barrier=1 /dev/block/bootdevice/by-name/dsp \
+            /vendor/dsp 2>>"$LOG"
+    log "dsp mounted: $(ls /vendor/dsp/adsp 2>/dev/null | wc -l) adsp modules"
+
+    # 14. The audio PDR (avs/audio) is mapped by the Qualcomm protection-domain
+    #     services. The phone's own init starts them from init.recovery.modem.rc,
+    #     which recovery does not import. Start them after the WLAN bring-up so
+    #     their QMI/QRTR use cannot race the cnss-daemon, then boot the ADSP once
+    #     the PDR services are up.
+    setprop ctl.start pd-mapper
+    setprop ctl.start pm-service
+    setprop ctl.start boot-adsp
+    log "audio services started"
+}
+
 VENDOR=/tmp/wlan-vendor
 APNHLOS=/tmp/apnhlos
 LIBKT=/tmp/libkt
@@ -54,7 +80,9 @@ if grep -q ' /vendor ' /proc/mounts; then
     log "releasing a /vendor mount left by an installer"
     umount /vendor 2>>"$LOG" || umount -l /vendor 2>>"$LOG"
     if grep -q ' /vendor ' /proc/mounts; then
-        log "the /vendor mount is still there; it will not be written to"
+        log "the /vendor mount is still there; skipping the WLAN bring-up"
+        start_audio_stack
+        exit 0
     fi
 fi
 
@@ -63,7 +91,10 @@ fi
 # only a run with /data mounted can clear.
 if [ -e /sys/class/net/wlan0 ]; then
     log "wlan0 already present"
-    if grep -q ' /data ' /proc/mounts; then
+    # Only when no overlay of ours exists: inside our own tmpfs those sockets
+    # belong to the daemons that are running right now.
+    if grep -q ' /data ' /proc/mounts &&
+       [ ! -f /data/vendor/wifi/.aera-wifi-tmpfs ]; then
         rm -rf /data/vendor/wifi/sockets /data/vendor/wifi/wpa 2>/dev/null
         log "stale wifi sockets removed from the mounted /data"
     fi
@@ -217,7 +248,8 @@ log "ipa ready"
 #    be ours, the daemons are not started at all, because a single socket in the
 #    real /data is what breaks Android's Wi-Fi until the phone is wiped.
 data_isolated=0
-if grep -q ' /data ' /proc/mounts; then
+if grep -q ' /data ' /proc/mounts &&
+   [ ! -f /data/vendor/wifi/.aera-wifi-tmpfs ]; then
     # Heal entries left behind by older builds, which the old recursive chown
     # left owned by the wrong user with recovery's label. Only the socket
     # directories: they are runtime state that Android recreates. hostapd's
@@ -229,7 +261,12 @@ else
     log "data is not mounted; using a ramdisk-backed wifi directory"
 fi
 mkdir -p /data/vendor/wifi
-if [ "$(stat -f -c %T /data/vendor/wifi 2>/dev/null)" != tmpfs ]; then
+# The marker proves the overlay is the one this script mounted: it lives inside
+# the tmpfs, so a /data mounted later hides it and the check fails. It is written
+# last, never before the mount is known to have taken: a marker created into the
+# real /data would poison the partition and pass its own test.
+wifi_marker=/data/vendor/wifi/.aera-wifi-tmpfs
+if [ ! -f "$wifi_marker" ]; then
     # A tmpfs of ours that is no longer visible means /data was decrypted after
     # the daemons had already bound their sockets in it; they keep the old
     # inodes, so restart them onto the fresh one.
@@ -240,13 +277,22 @@ if [ "$(stat -f -c %T /data/vendor/wifi 2>/dev/null)" != tmpfs ]; then
         done
         sleep 0.3
     fi
-    mount -t tmpfs tmpfs /data/vendor/wifi 2>>"$LOG"
+    wifi_dev_before="$(stat -c %d /data/vendor/wifi 2>/dev/null)"
+    if [ "$(stat -f -c %T /data/vendor/wifi 2>/dev/null)" = tmpfs ] ||
+       mount -t tmpfs tmpfs /data/vendor/wifi 2>>"$LOG"; then
+        # Only write the marker when the mounted filesystem really changed, so an
+        # unrelated filesystem at this path cannot be mistaken for our overlay.
+        if [ -n "$wifi_dev_before" ] &&
+           [ "$wifi_dev_before" = "$(stat -c %d /data/vendor/wifi 2>/dev/null)" ]; then
+            log "no tmpfs was mounted over /data/vendor/wifi"
+        elif ! : > "$wifi_marker" 2>>"$LOG"; then
+            log "cannot write the wifi marker"
+        fi
+    else
+        log "cannot mount a tmpfs over /data/vendor/wifi"
+    fi
 fi
-# Prove the overlay is the one this script mounted: the sentinel lives inside
-# it, so a /data mounted afterwards hides both and the check fails. A tmpfs that
-# belongs to someone else would pass a bare "is it tmpfs" test.
-: > /data/vendor/wifi/.aera-wifi-tmpfs 2>>"$LOG"
-if [ -f /data/vendor/wifi/.aera-wifi-tmpfs ] &&
+if [ -f "$wifi_marker" ] &&
    [ "$(stat -f -c %T /data/vendor/wifi 2>/dev/null)" = tmpfs ]; then
     data_isolated=1
     mkdir -p /data/vendor/wifi/sockets /data/vendor/wifi/wpa/sockets
@@ -258,6 +304,11 @@ else
     log "cannot isolate /data/vendor/wifi behind a tmpfs; not using the radio"
 fi
 
+# The MAC node belongs to wifi, as the phone's own init gives it; macloader runs
+# as that user and cannot write a root-owned node.
+[ -e /sys/wifi/mac_addr ] && chown wifi:wifi /sys/wifi/mac_addr &&
+    chmod 0660 /sys/wifi/mac_addr
+
 # macloader keeps its notes in /data/vendor/conn as the wifi user (the Skyward
 # r8q bring-up creates it the same way). It sits outside the wifi directory, so
 # it gets its own overlay and its own sentinel. Without it macloader still
@@ -265,11 +316,22 @@ fi
 conn_isolated=0
 if [ "$data_isolated" = 1 ]; then
     mkdir -p /data/vendor/conn
-    if [ "$(stat -f -c %T /data/vendor/conn 2>/dev/null)" != tmpfs ]; then
-        mount -t tmpfs tmpfs /data/vendor/conn 2>>"$LOG"
+    conn_marker=/data/vendor/conn/.aera-conn-tmpfs
+    if [ ! -f "$conn_marker" ]; then
+        conn_dev_before="$(stat -c %d /data/vendor/conn 2>/dev/null)"
+        if [ "$(stat -f -c %T /data/vendor/conn 2>/dev/null)" = tmpfs ] ||
+           mount -t tmpfs tmpfs /data/vendor/conn 2>>"$LOG"; then
+            if [ -n "$conn_dev_before" ] &&
+               [ "$conn_dev_before" = "$(stat -c %d /data/vendor/conn 2>/dev/null)" ]; then
+                log "no tmpfs was mounted over /data/vendor/conn"
+            elif ! : > "$conn_marker" 2>>"$LOG"; then
+                log "cannot write the conn marker"
+            fi
+        else
+            log "cannot mount a tmpfs over /data/vendor/conn"
+        fi
     fi
-    : > /data/vendor/conn/.aera-conn-tmpfs 2>>"$LOG"
-    if [ -f /data/vendor/conn/.aera-conn-tmpfs ] &&
+    if [ -f "$conn_marker" ] &&
        [ "$(stat -f -c %T /data/vendor/conn 2>/dev/null)" = tmpfs ]; then
         conn_isolated=1
         chown wifi:wifi /data/vendor/conn
@@ -310,6 +372,10 @@ if [ "$data_isolated" = 1 ]; then
         # daemon stalls cnss2 for 20 s and leaves the radio unusable until
         # reboot.
         log "cnss-daemon did not open cnss_user_server; not loading the driver"
+        # Leave the supplicant wrapper stopped: the backend only re-triggers this
+        # script when the service is not running, so a wrapper left running would
+        # make the next enable wait instead of retrying the bring-up.
+        setprop ctl.stop wpa_supplicant
     fi
 else
     log "skipping the WLAN daemons: /data/vendor/wifi is not isolated"
@@ -350,26 +416,6 @@ if [ "$daemon_ready" = 1 ]; then
     fi
 fi
 
-# 13. The ADSP loads its AVS shared libraries (the audio_pd modules: decoders,
-#     fluence, ASM/ADM/AFE) from the dsp partition, which the phone's fstab
-#     mounts at /vendor/dsp. Recovery never mounts it, so the ADSP comes up
-#     without the ASM service and every PCM stream open fails with
-#     ADSP_EFAILED. Mount it before boot-adsp so the modules are present when
-#     the ADSP is brought out of reset.
-mkdir -p /vendor/dsp
-grep -q ' /vendor/dsp ' /proc/mounts ||
-    mount -o ro,nosuid,nodev,barrier=1 /dev/block/bootdevice/by-name/dsp \
-        /vendor/dsp 2>>"$LOG"
-log "dsp mounted: $(ls /vendor/dsp/adsp 2>/dev/null | wc -l) adsp modules"
-
-# 14. The audio PDR (avs/audio) is mapped by the Qualcomm protection-domain
-#     services. The phone's own init starts them from init.recovery.modem.rc,
-#     which recovery does not import. Start them after the WLAN bring-up so
-#     their QMI/QRTR use cannot race the cnss-daemon, then boot the ADSP once
-#     the PDR services are up.
-setprop ctl.start pd-mapper
-setprop ctl.start pm-service
-setprop ctl.start boot-adsp
-log "audio services started"
+start_audio_stack
 
 log "done"

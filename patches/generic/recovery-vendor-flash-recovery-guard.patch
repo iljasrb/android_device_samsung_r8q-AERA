@@ -36,7 +36,7 @@ index 6d7b66b..df55229 100644
    RecoveryFinishSideload();
    RestartWlanAfterInstall(wlan_was_up);
 diff --git a/twrp-functions.cpp b/twrp-functions.cpp
-index 6f2e60f..6e377da 100755
+index 6f2e60f..4fc00c2 100755
 --- a/twrp-functions.cpp
 +++ b/twrp-functions.cpp
 @@ -21,6 +21,7 @@
@@ -59,7 +59,7 @@ index 6f2e60f..6e377da 100755
      // AVB20
      Patch_AVB20(true);
      usleep(4096);
-@@ -2381,6 +2387,151 @@ void TWFunc::Disable_Stock_Recovery_Replace(void)
+@@ -2381,6 +2387,155 @@ void TWFunc::Disable_Stock_Recovery_Replace(void)
           Disable_Stock_Recovery_Replace_Func();           
           PartitionManager.UnMount_By_Path(PartitionManager.Get_Android_Root_Path(), false);
       }
@@ -159,11 +159,15 @@ index 6f2e60f..6e377da 100755
 +  // half-written file, must not make the reboot hook believe the ROM is guarded.
 +  const std::string file =
 +      init_dir + "/zz_aera_disable_vendor_flash_recovery.rc";
-+  const std::string marker = "service vendor_flash_recovery /system/bin/true";
++  // The whole file is ours, so compare it exactly: a comment that happens to
++  // mention the service name, or a file left half written, must not count.
 +  auto override_installed = [&]() {
 +    std::string content;
 +    if (read_file(file, content) != 0) return false;
-+    return content.find(marker) != std::string::npos;
++    std::string wanted(override_text, sizeof(override_text) - 1);
++    // read_file() drops the newlines, so compare with them dropped as well.
++    wanted.erase(std::remove(wanted.begin(), wanted.end(), '\n'), wanted.end());
++    return content == wanted;
 +  };
 +
 +  bool masked = override_installed();

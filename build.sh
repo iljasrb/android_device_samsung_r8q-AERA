@@ -252,13 +252,24 @@ if $reset_patches; then
     for repo in system/security/keystore2 system/libhidl system/core \
         bootable/recovery vendor/recovery external/tinyalsa; do
         [[ -d "$aera_dir/$repo/.git" ]] || continue
+        # A repository nested inside another one (keystore2 lives under
+        # system/security) has no .git of its own, so git -C would act on the
+        # parent. Only touch real repositories.
+        git -C "$aera_dir/$repo" rev-parse --show-toplevel >/dev/null 2>&1 || continue
+        [[ "$(git -C "$aera_dir/$repo" rev-parse --show-toplevel)" == "$aera_dir/$repo" ]] ||
+            continue
         git -C "$aera_dir/$repo" checkout -- . 2>/dev/null || true
         # Files a patch creates are untracked, so checkout leaves them behind.
+        # Tracked paths are left alone: deleting them would break the very
+        # hunks that are about to be applied.
         while IFS= read -r created; do
             [[ -n "$created" ]] || continue
+            [[ -e "$aera_dir/$repo/$created" ]] || continue
+            git -C "$aera_dir/$repo" ls-files --error-unmatch -- "$created" \
+                >/dev/null 2>&1 && continue
             rm -f "$aera_dir/$repo/$created"
         done < <(grep -h '^+++ b/' "$root_dir"/patches/*/*.patch 2>/dev/null |
-                 sed 's|^+++ b/||' | sort -u)
+                 sed 's|^+++ b/||' | sed 's|\t.*||' | sort -u)
     done
 fi
 
