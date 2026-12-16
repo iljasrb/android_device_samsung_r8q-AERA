@@ -81,10 +81,10 @@ overlay_stacked() {
     # $1 = the overlay path, $2 = its parent directory.
     # Both ids have to exist: a path that is not there yet prints nothing, and an
     # empty value would compare unequal and claim a mount that was never stacked.
-    local child parent
-    child="$(stat -c %d "$1" 2>/dev/null)"
-    parent="$(stat -c %d "$2" 2>/dev/null)"
-    [ -n "$child" ] && [ -n "$parent" ] && [ "$child" != "$parent" ]
+    # No "local": the recovery shell accepts it but does not keep the assignment.
+    _child_dev="$(stat -c %d "$1" 2>/dev/null)"
+    _parent_dev="$(stat -c %d "$2" 2>/dev/null)"
+    [ -n "$_child_dev" ] && [ -n "$_parent_dev" ] && [ "$_child_dev" != "$_parent_dev" ]
 }
 
 # Remove a marker that does not hold this boot's token. On a tmpfs it is the
