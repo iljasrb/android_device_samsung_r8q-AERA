@@ -5,6 +5,7 @@
 #   scripts/publish.sh --dry-run            # default: print, change nothing
 #   scripts/publish.sh --yes                # create the release, update the catalog
 #   scripts/publish.sh --yes --notes FILE   # use FILE as the changelog
+#   scripts/publish.sh --yes --no-mirror    # leave the download site's copy alone
 #
 # The release carries the installer zip, the raw image and its Odin tar. The
 # updater reads updates/catalog.json (updates/catalog-nightly.json for a Nightly
@@ -24,14 +25,15 @@ else
     out=$root/out
 fi
 
-dry=1 notes=
+dry=1 notes= mirror=1
 while [ $# -gt 0 ]; do
     case $1 in
         --dry-run) dry=1 ;;
         --yes|-y) dry=0 ;;
+        --no-mirror) mirror=0 ;;
         --notes) notes=${2:?publish: --notes needs a file}; shift ;;
         -h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-        *) echo "usage: $0 [--yes] [--dry-run] [--notes FILE]" >&2; exit 2 ;;
+        *) echo "usage: $0 [--yes] [--dry-run] [--notes FILE] [--no-mirror]" >&2; exit 2 ;;
     esac
     shift
 done
@@ -181,7 +183,7 @@ echo "verified: $asset_url"
 # Builds installed before the move read the catalog from the download site, so
 # keep that copy naming the same GitHub assets. Only the two catalog files are
 # written; the builds themselves live on GitHub.
-if [ -f "$root/.env.publish" ]; then
+if [ "$mirror" = 1 ] && [ -f "$root/.env.publish" ]; then
     while IFS='=' read -r k v; do
         case $k in PUBLISH_*) [ -n "${!k:-}" ] || export "$k=$v" ;; esac
     done < <(grep -v '^#' "$root/.env.publish")
