@@ -1,0 +1,17 @@
+--- a/nas/native/filesystem.c
++++ b/nas/native/filesystem.c
+@@ -307,7 +307,13 @@
+     f->dirty=writable && (f->flags&(O_CREAT|O_TRUNC));
+     f->next=fs.files;fs.files=f;
+     info->fh=(uint64_t)(uintptr_t)f;
+-    info->direct_io=1;
++    /* A handle opened for writing stays unbuffered: every write has to reach the
++       daemon, which keeps the local copy and the size it reports. A handle opened
++       for reading does not: direct IO leaves the file unmappable, and the package
++       inspector maps a zip's central directory to read it, so every archive on the
++       share failed with ENOMEM from mmap while a plain read of the same file
++       worked. keep_cache stays 0, so each open still sees what the server has now. */
++    info->direct_io=writable ? 1 : 0;
+     info->keep_cache=0;
+     status_update(1);
+     return 0;
