@@ -19,7 +19,7 @@ on init
     # The qcom_decrypt package installs its own /system/bin/prepdecrypt.sh
     # (mode 0644) before the device-tree overlay replaces its contents; cp
     # keeps the old mode, so make the AERA wrapper executable again.
-    chmod 0755 /system/bin/prepdecrypt.sh /system/bin/aera-format-pending.sh
+    chmod 0755 /system/bin/prepdecrypt.sh /system/bin/aera-factory-reset.sh
 
     # The ROM's gralloc/mapper libraries are built against a newer libc++ and
     # reference std::__1::__hash_memory, which the recovery libc++ lacks.

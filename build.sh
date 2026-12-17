@@ -537,7 +537,7 @@ patch_repo "$recovery_mod" \
 # pre-create the FBE layout; that leaves Android unable to prepare user 0.
 patch_repo "$recovery_mod" \
     "$root_dir/patches/generic/recovery-fbe-format-lineage.patch" \
-    partition.cpp 'raw-wiping metadata-encrypted data'
+    partition.cpp 'factory reset through aera-factory-reset.sh'
 
 # Accept bare partition names (boot) as well as paths (/boot) in the CLI.
 patch_repo "$recovery_mod" \
@@ -579,6 +579,7 @@ for required in \
     "$ramdisk/system/bin/aera-input" \
     "$ramdisk/system/bin/clock-sync.sh" \
     "$ramdisk/system/bin/wlan-service" \
+    "$ramdisk/system/bin/aera-factory-reset.sh" \
     "$ramdisk/system/bin/wpa_supplicant" \
     "$wlan_dir/WCNSS_qcom_cfg.ini" \
     "$wlan_dir"/firmware/qca6390/{amss20.bin,bdwlan.elf,bdwlan.elf1,bdwlan.elf2,m3.bin,regdb.bin}; do

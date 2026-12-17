@@ -174,7 +174,7 @@ RECOVERY_LIBRARY_SOURCE_FILES += \
 BOARD_RECOVERY_IMAGE_PREPARE += \
     rm -f $(TARGET_RECOVERY_ROOT_OUT)/system/etc/vintf/manifest/android.system.keystore2-service.xml; \
     chmod 0755 $(TARGET_RECOVERY_ROOT_OUT)/system/bin/prepdecrypt.sh \
-        $(TARGET_RECOVERY_ROOT_OUT)/system/bin/aera-format-pending.sh
+        $(TARGET_RECOVERY_ROOT_OUT)/system/bin/aera-factory-reset.sh
 
 # Android crypto / AVB placeholders. prepdecrypt.sh replaces the OS and patch
 # levels with the installed ROM's values before Keymaster starts.

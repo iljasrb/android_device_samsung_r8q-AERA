@@ -40,7 +40,7 @@ index 8687b1f..5702fa8 100644
  
  #ifdef OF_DISPLAY_FORMAT_FILESYSTEMS_DEBUG_INFO
  	gui_print("DEBUG: Fstab_File_System=%s\n", Fstab_File_System.c_str());
-@@ -2339,7 +2356,24 @@ bool TWPartition::Wipe_Encryption() {
+@@ -2339,7 +2356,25 @@ bool TWPartition::Wipe_Encryption() {
  	gui_print("DEBUG: Format_Target_File_System=%s\n", the_wipe_fs.c_str());
  #endif
  
@@ -50,15 +50,16 @@ index 8687b1f..5702fa8 100644
 +	// (or mkfs'ing /data here) leaves Android unable to prepare user 0.
 +	raw_metadata_wipe = !Key_Directory.empty();
 +	if (raw_metadata_wipe) {
-+		LOGINFO("AERA: raw-wiping metadata-encrypted data; Android/vold will format it on first boot\n");
-+		// Same sequence as aera-format-pending.sh and AOSP's
-+		// wipe_block_device(): secure discard, discard, and only if both fail a
-+		// zeroed superblock. Which blkdiscard flags are supported differs
-+		// between toybox builds, so one spelling cannot be relied on.
-+		wiped = TWFunc::Exec_Cmd("blkdiscard -s " + Actual_Block_Device) == 0 ||
-+		        TWFunc::Exec_Cmd("blkdiscard " + Actual_Block_Device) == 0 ||
-+		        TWFunc::Exec_Cmd("dd if=/dev/zero of=" + Actual_Block_Device +
-+		                         " bs=4096 count=1") == 0;
++		// The reset is one script so that every way into it means the same
++		// thing: release the mapping over userdata, discard it, write zeros
++		// over its start, read that back, recreate /metadata and /cache, and
++		// clear the bootloader command block. A discard the storage quietly
++		// ignores leaves the old filesystem and every old FBE key behind,
++		// which is a wipe that reports success and keeps the phone locked.
++		LOGINFO("AERA: factory reset through aera-factory-reset.sh\n");
++		wiped = TWFunc::Exec_Cmd("/system/bin/sh /system/bin/aera-factory-reset.sh --now") == 0;
++		if (!wiped)
++			LOGINFO("AERA: the factory reset could not be proved; not reporting it as done\n");
 +	} else {
 +		wiped = Wipe(the_wipe_fs);
 +	}

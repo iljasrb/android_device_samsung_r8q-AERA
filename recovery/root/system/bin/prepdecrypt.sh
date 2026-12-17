@@ -1,10 +1,10 @@
 #!/sbin/sh
 
 # AERA: apply a pending Format Data before the crypto chain maps userdata.
-# The AERA UI marks a deferred format when mkfs.f2fs cannot take the mapped
-# partition; the next recovery boot must discard userdata and recreate
-# /metadata before prepdecrypt/qseecomd/keymaster map anything.
-if /system/bin/aera-format-pending.sh take; then
+# The AERA UI records a deferred reset when the mapping over userdata
+# cannot be released mid-session; the next recovery boot must erase
+# userdata and recreate /metadata before anything maps them again.
+if /system/bin/aera-factory-reset.sh take; then
     setprop aera.data.formatted 1
     setprop crypto.ready 1
     exit 0

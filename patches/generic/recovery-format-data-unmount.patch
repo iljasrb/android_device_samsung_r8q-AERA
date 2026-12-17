@@ -38,7 +38,7 @@ index 7176b32f..1ac2fe06 100644
 +    int result = PartitionManager.Format_Data() ? 0 : 1;
 +    if (result != 0) {
 +      LOGINFO("AERA format: crypto mapping still held, deferring to restart\n");
-+      if (TWFunc::Exec_Cmd("/system/bin/aera-format-pending.sh mark") == 0) {
++      if (TWFunc::Exec_Cmd("/system/bin/aera-factory-reset.sh mark") == 0) {
 +        result = 0;
 +        TWFunc::SetPerformanceMode(false);
 +        gui_msg(Msg("aera_format_restart=Formatting data, recovery will restart."));
