@@ -72,11 +72,17 @@ persist_fail() {
 read_marker() {
     kind=
     if [ -e "$MARKER" ] || [ -L "$MARKER" ]; then
-        [ -f "$MARKER" ] && _marker=$(cat "$MARKER") ||
+        [ -f "$MARKER" ] ||
             persist_fail "cannot read the request on /persist"
-        read -r kind _count _stamp marker_build _rest <<EOF
-$_marker
-EOF
+        # Read the file itself, never through a heredoc: this runs from
+        # prepdecrypt before /tmp exists, and a heredoc needs a temporary file
+        # there. When it could not be made the fields came back empty, and an
+        # empty marker is "nothing was requested" - so a recorded wipe was
+        # silently skipped on every boot that followed it.
+        if [ -s "$MARKER" ]; then
+            read -r kind _count _stamp marker_build _rest < "$MARKER" 2>/dev/null ||
+                persist_fail "the request on /persist could not be read"
+        fi
         case $kind in
             request|attempt|retry)
                 case $_count in
