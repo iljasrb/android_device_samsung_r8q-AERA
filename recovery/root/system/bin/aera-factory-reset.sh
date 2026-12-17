@@ -167,6 +167,27 @@ make_fresh() {
     log "$2 made afresh (ext4)"
 }
 
+# The ROM does not format userdata itself. r8q's data entry carries no
+# "formattable" flag, and the One UI ROM that ships for this phone stops at
+# first-stage init instead of making a filesystem there, so a reset that only
+# empties the partition leaves a phone that never boots. The filesystem is made
+# here, plain, exactly as the recovery's own format does; with the key gone from
+# /metadata the system encrypts that filesystem in place the way it encrypted
+# the one OrangeFox made before this phone ever ran a custom ROM.
+make_data_fs() {
+    _dev=$BYNAME/userdata
+    # No size is passed on purpose. The recovery's shell does its arithmetic 32
+    # bits wide, so a 115 GB partition divided into blocks lands on a negative
+    # number; make_f2fs measures the device itself when it is given none.
+    /system/bin/make_f2fs -g android -O project_quota,extra_attr "$_dev" \
+        >/dev/null 2>&1 ||
+        fail "cannot make the f2fs filesystem on userdata"
+    sync
+    [ "$(probe_type "$_dev")" = f2fs ] ||
+        fail "userdata does not probe as f2fs after the format"
+    log "userdata made afresh as f2fs for the ROM to encrypt in place"
+}
+
 clear_misc() {
     # The bootloader reads its command block from the start of /misc. A reset
     # that leaves one behind can make the next boot land back in recovery.
@@ -185,6 +206,7 @@ reset() {
     mkdir -p /mnt/metadata-check
     key_destroyed || fail "/metadata still holds the metadata encryption key"
     log "/metadata recreated: the old metadata encryption key is gone"
+    make_data_fs
     make_fresh "$BYNAME/cache" cache ext4
     clear_misc
     [ -f "$MARKER" ] && rm -f "$MARKER"
