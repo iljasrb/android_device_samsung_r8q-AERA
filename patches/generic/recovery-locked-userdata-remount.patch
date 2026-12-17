@@ -1,0 +1,73 @@
+--- a/partition.cpp
++++ b/partition.cpp
+@@ -1768,10 +1768,10 @@
+ 		return mounted;
+ 	}
+ 
+-	Find_Actual_Block_Device();
+-
+-	// Check the current file system before mounting
+-	Check_FS_Type();
++	Find_Actual_Block_Device(true);
++
++	// Check the current file system on the same device that Mount() will use.
++	Check_FS_Type(true);
+ 	if (Current_File_System == "exfat" && TWFunc::Path_Exists("/system/bin/exfat-fuse")) {
+ 		string cmd = "/system/bin/exfat-fuse -o big_writes,max_read=131072,max_write=131072 " + Actual_Block_Device + " " + Mount_Point;
+ 		LOGINFO("cmd: %s\n", cmd.c_str());
+@@ -2494,14 +2494,14 @@
+ 	return ret;
+ }
+ 
+-void TWPartition::Check_FS_Type() {
++void TWPartition::Check_FS_Type(bool allow_locked_metadata) {
+ 	const char* type;
+ 	blkid_probe pr;
+ 
+ 	if (Fstab_File_System == "yaffs2" || Fstab_File_System == "mtd" || Fstab_File_System == "bml" || Ignore_Blkid)
+ 		return; // Running blkid on some mtd devices causes a massive crash or needs to be skipped
+ 
+-	Find_Actual_Block_Device();
++	Find_Actual_Block_Device(allow_locked_metadata);
+ 	if (!Is_Present)
+ 		return;
+ 
+@@ -3633,7 +3633,17 @@
+ 	return (mount_point_index > 0);
+ }
+ 
+-void TWPartition::Find_Actual_Block_Device(void) {
++void TWPartition::Find_Actual_Block_Device(bool allow_locked_metadata) {
++	// Metadata decryption opens the filesystem before the user unlocks FBE.
++	// A remount must reuse that mapper while the credential is still locked.
++	// Leave the raw device selection used by format and image operations alone.
++	if (allow_locked_metadata && Mount_Point == "/data" && Is_FBE && Is_Encrypted &&
++	    !Is_Decrypted && !Key_Directory.empty() && !Decrypted_Block_Device.empty()) {
++		struct stat mapped {};
++		Actual_Block_Device = Decrypted_Block_Device;
++		Is_Present = stat(Actual_Block_Device.c_str(), &mapped) == 0 && S_ISBLK(mapped.st_mode);
++		return;
++	}
+ 	if (!Sysfs_Entry.empty() && Primary_Block_Device.empty() && Decrypted_Block_Device.empty()) {
+ 		/* Sysfs_Entry.empty() indicates if this is a sysfs entry that begins with /device/
+ 		 * If we have a syfs entry then we are looking for this device from a uevent add.
+--- a/partitions.hpp
++++ b/partitions.hpp
+@@ -167,7 +167,7 @@
+ 	string Backup_Method_By_Name();                                           // Returns a string of the backup method for human readable output
+ 	bool Decrypt(string Password);                                            // Decrypts the partition, return 0 for failure and -1 for success
+ 	bool Wipe_Encryption();                                                   // Ignores wipe commands for /data/media devices and formats the original block device
+-	void Check_FS_Type();                                                     // Checks the fs type using blkid, does not do anything on MTD / yaffs2 because this crashes on some devices
++	void Check_FS_Type(bool allow_locked_metadata = false);
+ 	bool Update_Size(bool Display_Error);                                     // Updates size information
+ 	void Recreate_Media_Folder();                                             // Recreates the /data/media folder
+ 
+@@ -212,7 +212,7 @@
+ 	void Setup_Data_Partition(bool Display_Error);                            // Setup data partition after fstab processed
+ 	void Setup_Cache_Partition(bool Display_Error);                           // Setup cache partition after fstab processed
+ 	bool Find_Wildcard_Block_Devices(const string& Device);                   // Searches for and finds wildcard block devices
+-	void Find_Actual_Block_Device();                                          // Determines the correct block device and stores it in Actual_Block_Device
++	void Find_Actual_Block_Device(bool allow_locked_metadata = false);
+ 
+ 	void Apply_TW_Flag(const unsigned flag, const char* str, const bool val); // Apply custom twrp fstab flags
+ 	void Process_TW_Flags(char *flags, bool Display_Error, int fstab_ver);    // Process custom twrp fstab flags

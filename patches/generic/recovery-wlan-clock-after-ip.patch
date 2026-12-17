@@ -1,0 +1,18 @@
+--- a/wlan.cpp
++++ b/wlan.cpp
+@@ -1585,6 +1585,7 @@
+     property_set(("net." + iface + ".dns1").c_str(), config.dns1.c_str());
+     property_set(("net." + iface + ".dns2").c_str(), config.dns2.c_str());
+     property_set("net.dns1", config.dns1.c_str()); property_set("net.dns2", config.dns2.c_str());
++    property_set("ctl.start", "clock-sync");
+     return true;
+ }
+ 
+@@ -1666,6 +1667,7 @@
+         if (servers.size() > 1)
+             property_set("net.dns2", servers[1].c_str());
+     }
++    property_set("ctl.start", "clock-sync");
+     return true;
+ }
+ 

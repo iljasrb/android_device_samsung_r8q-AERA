@@ -1,0 +1,13 @@
+--- a/Files/INSTALL.txt
++++ b/Files/INSTALL.txt
+@@ -3,8 +3,7 @@
+ 
+ This package contains AERA Recovery Project R1.0.
+ 
+-Confirm that the package was built for your exact device before flashing.
+-For OnePlus 13, the device codename is `dodge`. Flash the recovery image only
+-to the partition selected by the device tree and boot configuration.
++Match the package to your device codename before flashing. Use the
++installation method and recovery partition documented for your device.
+ 
+ Keep a known-good stock image available before testing development builds.

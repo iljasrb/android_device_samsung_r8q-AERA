@@ -34,7 +34,8 @@ PRODUCT_PACKAGES += \
 # Test/diagnostic tool: drives the AERA UI from adb by injecting evdev events
 # (recovery has no InputManager). Used by the acceptance plan.
 PRODUCT_PACKAGES += \
-    aera-input
+    aera-input \
+    wlan-service
 
 # Dependencies used by the display/crypto consumers in the recovery ramdisk.
 TARGET_RECOVERY_DEVICE_MODULES += \

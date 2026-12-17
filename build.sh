@@ -468,11 +468,19 @@ patch_repo "$recovery_mod" \
 patch_repo "$recovery_mod" \
     "$root_dir/patches/generic/recovery-release-vendor-mounts.patch" \
     aeraui/platform/aera_backend.cpp 'ReleaseVendorMountsForInstall'
+patch_repo "$recovery_mod" \
+    "$root_dir/patches/generic/recovery-verify-vendor-release.patch" \
+    aeraui/platform/aera_backend.cpp 'Could not release the vendor mounts'
+patch_repo "$recovery_mod" \
+    "$root_dir/patches/generic/recovery-wlan-clock-after-ip.patch" \
+    '' ''
 
 # make_f2fs leaves userdata checkpoint-disabled, so every write made in a
 # recovery session was rolled back on the next boot (settings, backups).
 patch_repo "$recovery_mod" "$root_dir/patches/generic/recovery-userdata-checkpoint.patch" \
     partition.cpp 'checkpoint=enable'
+patch_repo "$recovery_mod" "$root_dir/patches/generic/recovery-locked-userdata-remount.patch" \
+    partition.cpp 'A remount must reuse that mapper'
 
 # A blanked screen ignored touch: every evdev ABS event was dropped while
 # screen_off was set, and only hardware keys cleared it.
@@ -540,6 +548,8 @@ patch_repo "$recovery_mod" \
 # absolute tree path.
 patch_repo "$vendor_recovery" "$root_dir/patches/generic/recovery-build-vars-redact.patch" \
     AERA_A16.sh '/AERA_DIR/d'
+patch_repo "$vendor_recovery" "$root_dir/patches/generic/recovery-installer-help-device.patch" \
+    Files/INSTALL.txt 'Match the package to your device codename'
 
 if $patches_only; then
     printf 'Device tree installed and patches applied; stopping before the build.\n'
@@ -562,11 +572,16 @@ product_dir="$aera_dir/out/target/product/r8q"
 rm -rf "$product_dir/recovery/root"
 mka -j"$jobs" adbd recoveryimage
 
-# Catch the two files whose absence has already caused wasted flashes: the
-# headless input tool and the clock hook. Fail before packaging/flashing.
+# Check the assembled ramdisk for required tools and WLAN firmware.
+ramdisk="$product_dir/recovery/root"
+wlan_dir="$ramdisk/system/etc/aera-wlan"
 for required in \
-    "$product_dir/recovery/root/system/bin/aera-input" \
-    "$product_dir/recovery/root/system/bin/clock-sync.sh"; do
+    "$ramdisk/system/bin/aera-input" \
+    "$ramdisk/system/bin/clock-sync.sh" \
+    "$ramdisk/system/bin/wlan-service" \
+    "$ramdisk/system/bin/wpa_supplicant" \
+    "$wlan_dir/WCNSS_qcom_cfg.ini" \
+    "$wlan_dir"/firmware/qca6390/{amss20.bin,bdwlan.elf,bdwlan.elf1,bdwlan.elf2,m3.bin,regdb.bin}; do
     [[ -f "$required" ]] || {
         printf 'Missing from the assembled recovery root: %s\n' "$required" >&2
         exit 1
@@ -578,13 +593,11 @@ grep -q '^service clock-sync ' "$product_dir/recovery/root/init.recovery.qcom.rc
     exit 1
 }
 
-# The Adreno closure is split across the vendor directory and the platform
-# libraries the recovery installs; resolve every DT_NEEDED entry in the
-# assembled ramdisk before packaging it.
+# Resolve the Adreno and Qualcomm WLAN dependencies in the assembled ramdisk.
 if command -v python3 >/dev/null 2>&1; then
-    python3 "$root_dir/scripts/check-gpu-closure.py" "$product_dir/recovery/root"
+    python3 "$root_dir/scripts/check-gpu-closure.py" --wlan "$ramdisk"
 else
-    printf 'python3 not found; GPU closure not checked\n' >&2
+    printf 'python3 not found; GPU and WLAN closures not checked\n' >&2
 fi
 
 image=$(ls -t "$product_dir"/AERA-*.img 2>/dev/null | head -1)

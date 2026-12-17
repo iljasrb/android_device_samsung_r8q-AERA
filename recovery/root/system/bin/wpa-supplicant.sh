@@ -6,9 +6,7 @@
 # chip's firmware, so this wrapper keeps the service running while wlan0 is
 # still missing and execs the real supplicant as soon as it appears.
 #
-# AERA_ENABLE_WLAN builds the recovery's own wpa_supplicant at
-# /system/bin/wpa_supplicant. The vendor's binary is only a fallback: it is
-# the AIDL variant and needs the vendor libraries.
+# AERA_ENABLE_WLAN builds the recovery's own supplicant.
 
 i=0
 while [ ! -e /sys/class/net/wlan0 ] && [ "$i" -lt 900 ]; do
@@ -21,15 +19,7 @@ if [ ! -e /sys/class/net/wlan0 ]; then
     exit 1
 fi
 
-if [ -x /system/bin/wpa_supplicant ]; then
-    exec /system/bin/wpa_supplicant \
-        -Dnl80211 -iwlan0 \
-        -c/vendor/etc/wifi/wpa_supplicant.conf \
-        -C/tmp/recovery/sockets \
-        -O/tmp/recovery/sockets
-fi
-
-exec /tmp/wlan-vendor/bin/hw/wpa_supplicant \
+exec /system/bin/wpa_supplicant \
     -Dnl80211 -iwlan0 \
     -c/vendor/etc/wifi/wpa_supplicant.conf \
     -C/tmp/recovery/sockets \

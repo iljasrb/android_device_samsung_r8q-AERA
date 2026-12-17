@@ -87,23 +87,13 @@ def resolve(name, vendor, platform):
     return None, None
 
 
-def main():
-    parser = argparse.ArgumentParser(
-        description="check the Adreno userspace closure in a recovery root"
-    )
-    parser.add_argument("root", type=Path, help="recovery root (…/recovery/root)")
-    args = parser.parse_args()
-
-    root = args.root
-    if not (root / "vendor/lib64").is_dir():
-        raise SystemExit(f"{root}: no vendor/lib64")
-
-    vendor = index_libraries(root, VENDOR_DIRS)
+def check_closure(root, component, seeds, vendor_dirs):
+    vendor = index_libraries(root, vendor_dirs)
     platform = index_libraries(root, (PLATFORM_DIR,))
 
     missing_seeds = []
     queue = []
-    for relative, name in SEEDS:
+    for relative, name in seeds:
         if not (root / relative / name).is_file():
             missing_seeds.append(f"{relative}/{name}")
         else:
@@ -138,17 +128,40 @@ def main():
         for problem in problems:
             print(f"ERROR: {problem}", file=sys.stderr)
         print(
-            f"GPU closure incomplete: {len(problems)} problem(s) "
+            f"{component} closure incomplete: {len(problems)} problem(s) "
             f"across {checked} libraries",
             file=sys.stderr,
         )
         return 1
 
     print(
-        f"GPU closure complete: {len(SEEDS)} seed libraries, "
-        f"{checked} libraries resolved"
+        f"{component} closure complete: {len(seeds)} starting files, "
+        f"{checked} files resolved"
     )
     return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="check the GPU and optional WLAN userspace closures in recovery"
+    )
+    parser.add_argument("root", type=Path, help="recovery root (…/recovery/root)")
+    parser.add_argument("--wlan", action="store_true", help="also check bundled WLAN tools")
+    args = parser.parse_args()
+
+    if not (args.root / "vendor/lib64").is_dir():
+        raise SystemExit(f"{args.root}: no vendor/lib64")
+
+    result = check_closure(args.root, "GPU", SEEDS, VENDOR_DIRS)
+    if args.wlan:
+        wlan_seeds = tuple(
+            ("system/bin", name)
+            for name in ("wlan-qrtr-ns", "wlan-cnss-daemon", "wlan-macloader")
+        )
+        result |= check_closure(
+            args.root, "WLAN", wlan_seeds, ("system/etc/aera-wlan/lib64",)
+        )
+    return result
 
 
 if __name__ == "__main__":

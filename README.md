@@ -42,5 +42,10 @@ https://rom.flac.moe/r8q/recovery/aera/catalog.json
 - Kernel: [doubledashdot/kernel_samsung_sm8250](https://github.com/doubledashdot/kernel_samsung_sm8250) (`vanadium` branch)
 - Other: TWRP/OrangeFox, [TheMuppets proprietary vendor](https://github.com/TheMuppets/proprietary_vendor_samsung_r8q), the Skyward r8q device configuration, and Samsung stock firmware blobs
 
+The bundled WLAN tools, libraries, configuration, and firmware were extracted
+from the working r8q LineageOS vendor build dated 2026-12-06 (UTC). Recovery
+loads them from its ramdisk. The separate device firmware partitions still
+provide IPA/DSP firmware and factory calibration data.
+
 Vendor blobs remain the property of their respective owners and are included
 only for recovery use.

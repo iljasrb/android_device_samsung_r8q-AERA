@@ -6,3 +6,13 @@
 
 soong_namespace {
 }
+
+cc_binary {
+    name: "wlan-service",
+    srcs: ["recovery/wlan-service.c"],
+    recovery: true,
+    header_libs: ["libcutils_headers"],
+    shared_libs: ["liblog"],
+    stl: "none",
+    cflags: ["-Wall", "-Wextra", "-Werror"],
+}

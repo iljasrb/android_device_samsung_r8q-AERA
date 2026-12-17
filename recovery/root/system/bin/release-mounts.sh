@@ -1,11 +1,8 @@
 #!/system/bin/sh
 # Hand the vendor partition back to the ROM installers.
 #
-# The WLAN stack mounts the real vendor at /tmp/wlan-vendor and overlays the
-# kernel's firmware folder with a tmpfs. TWRP's zip installer refuses to run
-# while a vendor mount is busy, so stop the WLAN stack and detach the private
-# mounts. The recovery's own /vendor (the AERA supplicant and the crypto/GPU
-# libraries) is never mounted and is left alone.
+# Stop WLAN and detach its firmware mounts before releasing any mounts at
+# /vendor. The installer can then mount the Android vendor partition there.
 #
 # Trigger: setprop aera.release.mounts 1
 LOG=/tmp/release-mounts.log
@@ -18,28 +15,43 @@ log() {
     echo "release-mounts: $*" > /dev/kmsg 2>/dev/null
 }
 
-# The WLAN stack runs from the private vendor mount; stop it first.
-for svc in wpa_supplicant macloader cnss-daemon qrtr-ns; do
+for svc in wlan-bootstrap clock-sync wpa_supplicant macloader cnss-daemon qrtr-ns; do
     setprop ctl.stop "$svc"
 done
-sleep 0.5
 
-for mnt in /vendor/firmware_mnt /tmp/apnhlos /tmp/wlan-vendor; do
-    if grep -q " $mnt " /proc/mounts; then
-        if umount "$mnt" 2>/dev/null; then
-            log "unmounted $mnt"
-        else
-            umount -l "$mnt" 2>/dev/null
-            log "lazy-unmounted $mnt"
+# The bootstrap can still have a child writing to /dev/wlan when init is
+# stopping its service. Release the mounts only after the services stop.
+for svc in wlan-bootstrap clock-sync wpa_supplicant macloader cnss-daemon qrtr-ns; do
+    attempt=0
+    while :; do
+        case "$(getprop "init.svc.$svc")" in
+            ''|stopped) break ;;
+        esac
+        if [ "$attempt" -ge 5 ]; then
+            log "$svc did not stop"
+            exit 1
         fi
+        sleep 0.1
+        attempt=$((attempt + 1))
+    done
+done
+
+vendor_mounts() {
+    awk '$2 ~ /^\/vendor(_dlkm)?(\/|$)/ || $2 == "/tmp/apnhlos" {print $2}' /proc/mounts
+}
+
+# Unmount children first. A lazy detach frees the mount point when a crypto
+# service still has a file open there.
+for mnt in $(vendor_mounts | sort -r); do
+    if umount "$mnt" 2>>"$LOG" || umount -l "$mnt" 2>>"$LOG"; then
+        log "released $mnt"
     fi
 done
 
-# Release any /vendor mount TWRP itself made (the recovery's own /vendor is
-# not a mount, so this only touches a real vendor mount).
-for mnt in $(grep ' /vendor' /proc/mounts | awk '{print $2}' | sort -r); do
-    umount "$mnt" 2>/dev/null && log "unmounted $mnt"
-done
+remaining="$(vendor_mounts)"
+if [ -n "$remaining" ]; then
+    log "still mounted: $remaining"
+    exit 1
+fi
 
-log "remaining vendor mounts: $(grep -c ' /vendor' /proc/mounts)"
 setprop aera.mounts.released 1
