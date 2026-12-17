@@ -1,0 +1,35 @@
+--- a/wlan.cpp
++++ b/wlan.cpp
+@@ -793,6 +793,18 @@
+         key_mgmt = "NONE";
+     } else {
+         key_mgmt = "WPA-PSK";
++    }
++
++    // Re-associating a link that is already up drops everything running through
++    // it: a package being read from the network share dies with ETIMEDOUT the
++    // moment the WLAN goes down underneath it. Ask the supplicant first, and keep
++    // the live link when it is already on the network that was asked for.
++    std::string current;
++    if (SuppCmd("STATUS", current) &&
++        current.find("wpa_state=COMPLETED") != std::string::npos &&
++        ("\n" + current).find("\nssid=" + ssid) != std::string::npos) {
++        gui_print("WLAN: already connected to %s\n", ssid.c_str());
++        return true;
+     }
+ 
+     gui_print("Disconnect current WLAN state...\n");
+@@ -1973,8 +1985,12 @@
+     if (wpacli.empty())
+         return false;
+ 
++    // The control socket directory is given twice on purpose. With only -p,
++    // wpa_cli looks for a global control interface first and answers "Failed to
++    // connect to non-global ctrl_ifname" against this supplicant, which has none;
++    // -s is what makes it use the interface socket directly.
+     const std::string cmd = wpacli + " -i " + GetIface() + " -p " + GetCtrlDir() +
+-                            " " + ShellSingleQuote(ctrl_cmd);
++                            " -s " + GetCtrlDir() + " " + ShellSingleQuote(ctrl_cmd);
+     return RunCommand(cmd, out);
+ }
+ 
