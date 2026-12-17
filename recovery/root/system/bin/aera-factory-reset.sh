@@ -15,13 +15,10 @@
 #   5  the reset failed before userdata was touched: the phone is intact
 #   6  userdata was reset and the phone boots, but a later step of the reset failed
 #
-# A wipe only counts when it can be proved. The erase discards userdata, writes a
-# megabyte of zeros over its start and reads that start back; the filesystem is
-# made as part of the erase and has to mount, so the reset never leaves a
-# partition with nothing on it; /metadata is recreated and has to mount with no
-# encryption key in it; /misc has its command block cleared. Every step lands in
-# /persist, so a reset that only half happened is visible instead of being
-# reported as done.
+# A wipe only counts when it can be proved. The erase discards userdata, zeros
+# its first MiB and reads it back. The new userdata filesystem has to mount,
+# and /metadata has to mount with no encryption key in it. The /persist record
+# keeps an interrupted reset visible until /cache and /misc are finished.
 #
 # The request is recorded on /persist, not on /metadata: the reset recreates
 # /metadata, and a marker kept there dies with the very step it was meant to
@@ -41,20 +38,20 @@ GAVEUP=$MNT/aera-format-gaveup
 BLOCKED=$MNT/aera-format-blocked
 RECORD=$MNT/aera-format.log
 
-# The build that wrote a request. A marker left by another build is a leftover -
-# the recovery was reflashed, or the deferred reboot never happened - and it must
-# not wipe userdata weeks later, so it is discarded instead.
+# An unstarted request from another build may be a leftover from a deferred
+# reboot that never happened, so it cannot authorize a wipe weeks later.
 BUILD="$(getprop ro.build.date.utc_aera)"
 
 # How much of userdata has already been destroyed:
-#   1  nothing. A failure leaves the phone exactly as it was.
-#   2  the discard has started. A failure leaves userdata without a filesystem,
-#      so the caller must not map it and the request is kept for one retry.
+#   1  no wipe has touched userdata.
+#   2  userdata may have been destroyed on this run or a prior one.
+#   3  userdata and /metadata are coherent, and only the last steps are left.
 phase=1
+attempts=0
 
 log() {
     echo "aera-factory: $*" > /dev/kmsg 2>/dev/null
-    grep -q " $MNT " /proc/mounts || return 0
+    persist_mounted || return 0
     echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $*" >> "$RECORD" 2>/dev/null && return 0
     echo "aera-factory: cannot append to $RECORD" > /dev/kmsg 2>/dev/null
 }
@@ -70,29 +67,42 @@ persist_fail() {
     exit 4
 }
 
-# The request on /persist says how it may be retried: "request" is what the app
-# writes, "attempt" is written the moment a reset starts destroying anything, and
-# "retry <n>" is what a failure leaves behind. The count is what stops a reset that
-# keeps failing from wiping userdata on every boot.
-marker_kind() {
-    awk 'NR == 1 {print $1}' "$MARKER" 2>/dev/null
-}
-
-marker_attempts() {
-    _n=$(awk 'NR == 1 {print $2}' "$MARKER" 2>/dev/null)
-    # Two digits at most: this shell does its arithmetic 32 bits wide, so a huge
-    # number would wrap negative and "bounded to two attempts" would stop holding.
-    case $_n in
-        ''|*[!0-9]*) echo 0 ;;
-        *) [ "${#_n}" -le 2 ] && echo "$_n" || echo 99 ;;
+# A retry remembers how many runs have failed. An attempt records the
+# count before that run, so finding it still there consumes one more try.
+read_marker() {
+    kind=
+    if [ -e "$MARKER" ] || [ -L "$MARKER" ]; then
+        [ -f "$MARKER" ] && _marker=$(cat "$MARKER") ||
+            persist_fail "cannot read the request on /persist"
+        read -r kind _count _stamp marker_build _rest <<EOF
+$_marker
+EOF
+        case $kind in
+            request|attempt|retry)
+                case $_count in
+                    0|00) attempts=0 ;;
+                    1|01) attempts=1 ;;
+                    ''|*[!0-9]*) persist_fail "invalid attempt count on /persist" ;;
+                    *) attempts=2 ;;
+                esac
+                ;;
+            coherent|'') ;;
+            *) persist_fail "unrecognized request on /persist" ;;
+        esac
+    fi
+    case $kind in
+        attempt) attempts=$((attempts + 1)); phase=2 ;;
+        retry) phase=2 ;;
+        coherent) phase=3 ;;
+        *)
+            # A new request must also remember a wipe that already gave up.
+            [ ! -e "$GAVEUP" ] || phase=2
+            ;;
     esac
 }
 
-marker_build() {
-    awk 'NR == 1 {print $4}' "$MARKER" 2>/dev/null
-}
-
 write_marker() {
+    persist_mounted || return 1
     # Written beside the marker and renamed into place: a power cut during the
     # write must not leave a partial file that a later boot reads as a request.
     _wm=$(printf '%s %s %s %s' "$1" "${2:-0}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$BUILD")
@@ -114,40 +124,34 @@ fail() {
     # than one waiting for Format Data to be pressed again. The record of the
     # intent is kept under another name instead of being deleted, so a phone left
     # without a filesystem still says why.
-    if [ -f "$MARKER" ] && grep -q " $MNT " /proc/mounts; then
-        # The count is carried in the marker whatever its kind: reset() rewrites it
-        # as "attempt <n>" before destroying anything, and counting from zero there
-        # would let a reset that keeps failing wipe userdata on every boot for ever.
-        # A failure before the discard counts too: an unbounded retry is no better
-        # for being harmless, and it never reaches a state a person can see.
-        _tries=$(marker_attempts)
-        _tries=$((_tries + 1))
-        if [ "$_tries" -ge 2 ]; then
+    if [ -f "$MARKER" ] && persist_mounted; then
+        # Count a refusal before the discard too, so it cannot hide a prior
+        # destructive attempt or leave a deferred request retrying every boot.
+        _tries=$((attempts + 1))
+        if [ "$phase" = 3 ]; then
+            write_marker coherent 0 && sync
+            log "userdata is coherent; only the last steps of the reset failed"
+        elif [ "$_tries" -ge 2 ]; then
             if [ "$phase" = 1 ]; then
                 # Nothing was destroyed, so this must not stop the crypto chain:
                 # only the request is beyond repair, and the data is intact.
                 mv -f "$MARKER" "$BLOCKED" 2>/dev/null
                 log "the reset failed twice before touching userdata; userdata is intact"
                 echo "aera-factory: the recorded reset keeps failing before it touches userdata" >&2
-            elif [ "$phase" = 2 ]; then
+            else
                 mv -f "$MARKER" "$GAVEUP" 2>/dev/null
                 log "the reset failed twice; a manual Format Data is required now"
                 echo "aera-factory: the reset failed twice; use Format Data" >&2
-            else
-                # Nothing left to give up on: userdata is coherent and only /cache or
-                # /misc is behind. Another wipe would be destruction for a step that
-                # does not need one.
-                log "userdata is coherent; only the last steps of the reset keep failing"
             fi
+            sync
         else
             # The kind follows the phase, because the next boot decides from it:
-            # "request" means nothing was destroyed, "retry" that the discard
-            # started, "coherent" that only the last steps are left.
+            # "request" means nothing was destroyed, and "retry" that an
+            # earlier run may already have destroyed userdata.
             _kept=0
             case $phase in
                 1) write_marker request "$_tries" && _kept=1 ;;
                 2) write_marker retry "$_tries" && _kept=1 ;;
-                *) write_marker coherent 0 && _kept=1 ;;
             esac
             if [ "$_kept" = 1 ]; then
                 sync
@@ -171,13 +175,24 @@ fail() {
 # ran, and a mount that silently refuses writes turns a documented wipe into an
 # undocumented one. A probe write is the only honest test, because as root the -w
 # test passes even on a read-only mount.
+persist_mounted() {
+    _persist_id=$(block_id "$BYNAME/persist") || return 1
+    # Match the partition itself, since a directory or another mount can be
+    # writable without keeping a request across reboot.
+    awk -v mp="$MNT" -v dev="$_persist_id" '
+        $5 == mp { mounts++; if ($3 == dev && $4 == "/") correct++ }
+        END {if (mounts != 1 || correct != 1) exit 1}' /proc/self/mountinfo
+}
+
 persist_ready() {
-    if ! grep -q " $MNT " /proc/mounts; then
-        mkdir -p "$MNT"
+    if ! persist_mounted; then
+        mkdir -p "$MNT" || return 1
         mount -t ext4 -o rw "$BYNAME/persist" "$MNT" 2>/dev/null ||
-            mount -t ext4 -o ro "$BYNAME/persist" "$MNT" 2>/dev/null
+            mount -t ext4 -o ro "$BYNAME/persist" "$MNT" 2>/dev/null || return 1
     fi
+    persist_mounted || return 1
     mount -o remount,rw "$MNT" 2>/dev/null
+    persist_mounted || return 1
     _probe=$MNT/.aera-write-probe
     if ! : > "$_probe" 2>/dev/null && [ -f "$RECORD" ]; then
         # Out of room. The record is the only file this script owns, and losing old
@@ -191,111 +206,119 @@ persist_ready() {
         rm -f "$_probe"
         return 0
     fi
-    # Leave no empty directory standing in for the partition: a stray directory
-    # invites exactly the mistake this function exists to prevent.
+    # Leave a mount that refused the write available for a fresh mount next time.
     umount "$MNT" 2>/dev/null
     return 1
 }
 
-# The processes that have a partition mounted, in their own namespace or in this
-# one. A mount in another process's namespace keeps the block device in use even
-# after this namespace has let go, and the kernel then refuses the exclusive open
-# that make_f2fs needs, saying only "In use by the system!". The WLAN bring-up is
-# what does this to userdata: its daemons are started with /data visible and keep
-# it mounted after the recovery has unmounted it, and a wipe that ran into it used
-# to zero userdata's superblock under a live mount and then stop at the format.
-device_holders() {
-    # $1 device, $2 its mount point when it has one.
-    # /proc/mounts names the real node (/dev/block/sda36), never the by-name
-    # symlink the scripts use, so both sides are resolved before they are compared;
-    # comparing the two directly never matched, and the proof passed while the
-    # partition was mounted.
-    # One pass over every process's mount table: a recovery has hundreds of them,
-    # and a fork per process would make the check slow enough to be skipped.
-    _hdev=$(readlink -f "$1" 2>/dev/null)
-    awk -v real="$_hdev" -v byname="$1" -v mp="${2:-}" '
-        (real != "" && $1 == real) || $1 == byname || (mp != "" && $2 == mp) {
-            if (!(FILENAME in seen)) {
-                seen[FILENAME] = 1
-                print FILENAME
-            }
-        }' /proc/[0-9]*/mounts 2>/dev/null |
-        sed -e 's|^/proc/||' -e 's|/mounts$||' | sort -un
-}
-
-data_holders() {
-    device_holders "$BYNAME/userdata" /data
-}
-
-# "412 process(es), starting at pid 1 2 3" for a holder list. The record line has to
-# stay short and still name something to look at; counting the pid list with wc -l
-# said one however many there were, because they are printed on a single line.
-holder_note() {
-    _hn=$(printf '%s\n' "$1" | grep -c . 2>/dev/null)
-    case $_hn in
-        ''|*[!0-9]*) _hn=0 ;;
+block_id() {
+    [ -b "$1" ] || return 1
+    _node=$(readlink -f "$1") || return 1
+    _id=$(cat "/sys/class/block/${_node##*/}/dev") || return 1
+    case $_id in
+        *[!0-9:]*|:*|*:|*:*:*) return 1 ;;
+        *:*) printf '%s\n' "$_id" ;;
+        *) return 1 ;;
     esac
-    echo "$_hn process(es), starting at pid $(printf '%s\n' "$1" | head -3 | tr '\n' ' ')"
 }
 
-# Everything that can hold userdata open has to be gone first, or the erase writes
-# into a mapping that is discarded with it. This fails closed: without dmsetup the
-# script cannot tell whether the mapping is still there, and "probably gone" is not
-# good enough for a wipe that is supposed to be provable.
+# A daemon can retain a mount in its own namespace after recovery unmounts it.
+# The device number in mountinfo also catches aliases and bind mounts. Awk's
+# normal file loop aborts on a vanished PID; getline lets us account for every
+# table, and a live process with an unreadable table prevents the wipe.
+device_holders() {
+    _hdev=$(block_id "$1") || return 1
+    # A mapper can hold the device even without a mount or the name "userdata".
+    # A failed sysfs read cannot establish that the holder list is empty.
+    _maps=$(ls -A "/sys/dev/block/$_hdev/holders") || return 1
+    if [ -n "$_maps" ]; then
+        printf '%s\n' "$_maps"
+        return 0
+    fi
+    _tables=$(awk -v dev="$_hdev" -v mp="$2" '
+        BEGIN {
+            for (i = 1; i < ARGC; i++) {
+                pid = ARGV[i]
+                table = pid "/mountinfo"
+                seen = 0
+                while ((rc = (getline line < table)) > 0) {
+                    seen = 1
+                    split(line, fields, " ")
+                    if (fields[3] == dev || fields[5] == mp) {
+                        print pid
+                        exit
+                    }
+                }
+                close(table)
+                if (rc < 0 || !seen)
+                    print "?" pid
+            }
+        }' /proc/self /proc/[0-9]*) || return 1
+    for _table in $_tables; do
+        case $_table in
+            '?/proc/self')
+                log "cannot read recovery's mount table"
+                return 1
+                ;;
+            '?'*)
+                _proc=${_table#?}
+                # A zombie has already dropped its mount namespace.
+                grep -q '^State:[[:space:]]*Z' "$_proc/status" 2>/dev/null ||
+                    [ ! -d "$_proc" ] || {
+                        log "cannot read $_proc/mountinfo"
+                        return 1
+                    }
+                ;;
+            *) printf '%s\n' "${_table##*/}" ;;
+        esac
+    done
+    return 0
+}
+
+check_released() {
+    _holders=$(device_holders "$1" "$2") ||
+        fail "cannot verify that $2 is released"
+    [ -z "$_holders" ] ||
+        fail "$2 is still held (first entries: $(printf '%s\n' "$_holders" | head -3 | tr '\n' ' '))"
+}
+
+# A lazy unmount hides the filesystem from mountinfo while open references keep
+# it pinned. Leave it visible so we can stop the services that keep it busy.
 release_data() {
     _dm=$(command -v dmsetup 2>/dev/null)
     [ -n "$_dm" ] || _dm=/sbin/dmsetup
-    # The prebuilt ships 0755 and AERA_A16.sh chmods it, but an image that lost the
-    # bit would otherwise make every wipe refuse; the ramdisk is ours and writable.
     [ -f "$_dm" ] && [ ! -x "$_dm" ] && chmod 0755 "$_dm" 2>/dev/null
-    if [ ! -x "$_dm" ]; then
-        # Without the tool, "nothing is mapped" can only be shown by the node being
-        # absent. Anything else must not be erased through.
-        if [ -e /dev/block/mapper/userdata ] || [ -e /dev/mapper/userdata ]; then
-            fail "dmsetup is missing and a userdata mapping exists"
-        fi
-    fi
-    _targets="$(awk '$2 == "/data" || $2 ~ /^\/data\// || $2 ~ /^\/mnt\/user/ ||
-                      $2 ~ /^\/storage\/emulated/ || $2 ~ /^\/mnt\/runtime/ ||
-                      $2 == "/sdcard" || $2 == "/mnt/data-check" ||
-                      $2 == "/mnt/metadata-check" {print $2}' /proc/mounts | sort -r)"
-    for _t in $_targets; do
-        umount "$_t" 2>/dev/null || umount -l "$_t" 2>/dev/null
-    done
-    umount "$BYNAME/userdata" 2>/dev/null
-    umount /data 2>/dev/null || umount -l /data 2>/dev/null
-    # The mapper named userdata is the metadata-encryption layer over the
-    # partition. While it exists, a read of the partition is a read of ciphertext
-    # and a readback cannot prove anything.
+
     _i=0
-    while "$_dm" info userdata >/dev/null 2>&1 && [ "$_i" -lt 20 ]; do
-        "$_dm" remove userdata 2>/dev/null || sleep 0.2
+    while :; do
+        _targets=$(awk '
+            $2 == "/data" || $2 ~ /^\/data\// || $2 ~ /^\/mnt\/user/ ||
+            $2 ~ /^\/storage\/emulated/ || $2 ~ /^\/mnt\/runtime/ ||
+            $2 == "/sdcard" || $2 == "/mnt/data-check" {print $2}
+            END {if (!NR) exit 1}' /proc/mounts) ||
+            fail "cannot read recovery's mount table while releasing userdata"
+        _targets=$(printf '%s\n' "$_targets" | sort -r) ||
+            fail "cannot order the userdata mount points"
+        for _t in $_targets; do
+            umount "$_t" 2>/dev/null
+        done
+        umount "$BYNAME/userdata" 2>/dev/null
+        # The sysfs holder list is the proof. dmsetup can fail for reasons other
+        # than a missing mapping, so its status cannot establish release.
+        [ ! -x "$_dm" ] || "$_dm" remove userdata 2>/dev/null
+        _left=$(device_holders "$BYNAME/userdata" /data) ||
+            fail "cannot verify that userdata is released"
+        [ -n "$_left" ] || return 0
+        [ "$_i" -lt 30 ] ||
+            fail "userdata is still held (first entries: $(printf '%s\n' "$_left" | head -3 | tr '\n' ' '))"
+        if [ "$_i" -eq 0 ]; then
+            for _svc in wpa_supplicant cnss-daemon macloader qrtr-ns; do
+                setprop ctl.stop "$_svc" 2>/dev/null
+            done
+        fi
+        sleep 0.2
         _i=$((_i + 1))
     done
-    [ -x "$_dm" ] && "$_dm" info userdata >/dev/null 2>&1 && return 1
-    # A mount that survived the loop would be written through by dd and make_f2fs.
-    # Our own namespace is not the whole story: the daemons have their own, and a
-    # device that is mounted there cannot be formatted either. They are stopped
-    # here rather than left to fail the erase: none of them outlives the reset, and
-    # the alternative is a wipe that destroys the superblock and stops.
-    _left=$(data_holders)
-    if [ -n "$_left" ]; then
-        for _svc in wpa_supplicant cnss-daemon macloader qrtr-ns; do
-            setprop ctl.stop "$_svc" 2>/dev/null
-        done
-        _i=0
-        while [ -n "$_left" ] && [ "$_i" -lt 30 ]; do
-            sleep 0.2
-            _i=$((_i + 1))
-            _left=$(data_holders)
-        done
-        if [ -n "$_left" ]; then
-            log "userdata is still mounted by $(holder_note "$_left")"
-            return 1
-        fi
-        log "stopped the services that held userdata mounted"
-    fi
-    return 0
 }
 
 # The filesystem on a partition, by name, as the recovery's own tools report it.
@@ -316,55 +339,29 @@ probe_type() {
     return 1
 }
 
-zero_head() {
-    # $1 device, $2 bytes of the start to write over
-    dd if=/dev/zero of="$1" bs=1M count="$2" 2>/dev/null
-}
-
 erase_userdata() {
     _edev=$BYNAME/userdata
-    [ -b "$_edev" ] || fail "no userdata partition"
     _etype=$(probe_type "$_edev")
-    _ebefore=$(dd if="$_edev" bs=4096 count=1 2>/dev/null | cksum)
-    # Only now, with the partition present and probed, does anything get destroyed:
-    # a missing userdata node above must still report "nothing was touched".
-    # The release is a second old by now and a storage event can mount userdata
-    # again, so the one condition that makes the erase unprovable is checked here
-    # too, while nothing has been written yet.
-    _eholders=$(data_holders)
-    [ -z "$_eholders" ] ||
-        fail "userdata is in use by $(holder_note "$_eholders"); nothing was erased"
+    write_marker attempt "$attempts" ||
+        fail "cannot record the attempt on /persist"
+    sync || fail "cannot sync the attempt to /persist"
+    # A storage event can recreate a mount after release_data. The table check
+    # shows where it is held, but only the exclusive opens in blkdiscard and
+    # make_f2fs can protect the actual writes, including against hidden mounts.
+    check_released "$_edev" /data
     phase=2
-    case $1 in
-        discard)
-            # Secure discard first (it clears spare blocks too), then a plain one;
-            # whichever the storage offers, the zeros below still go down.
-            blkdiscard -s "$_edev" 2>/dev/null || blkdiscard "$_edev" 2>/dev/null
-            sync
-            ;;
-    esac
-    # Sampled between the discard and the zeros, so this comparison is about the
-    # discard and nothing else. It is recorded, not enforced: a reset run twice, or
-    # a retry after a reset that died here, finds a start that already reads as
-    # zeros, and a hard failure then would make the retry impossible.
-    _ediscard=$(dd if="$_edev" bs=4096 count=1 2>/dev/null | cksum)
-    if [ -n "$_ebefore" ] && [ "$_ebefore" != "$_ediscard" ]; then
-        log "the discard changed the start of userdata"
-    else
-        log "the discard left the start of userdata as it was; the zeros below are what decide it"
+    if ! _secure=$(blkdiscard -s "$_edev" 2>&1) &&
+       ! _discard=$(blkdiscard "$_edev" 2>&1); then
+        fail "cannot discard userdata (secure: $_secure; regular: $_discard)"
     fi
-    zero_head "$_edev" 1 || fail "cannot write zeros over userdata"
+    if ! _zero=$(blkdiscard -z -l 1048576 "$_edev" 2>&1); then
+        fail "cannot zero the start of userdata: $_zero"
+    fi
     sync
-    # Count the bytes that are not zero: od collapses a repeated line into a single
-    # "*", so its output cannot be scanned for a stray digit. The read comes back
-    # through the page cache, so it proves the write was accepted, not that the
-    # flash cells are clear; what makes old userdata unrecoverable is the discard
-    # plus the metadata key being gone, not this.
-    _eread=$(dd if="$_edev" bs=4096 count=1 2>/dev/null | wc -c | tr -d ' \t')
-    [ "$_eread" = 4096 ] || fail "userdata could not be read back"
-    _enonzero=$(dd if="$_edev" bs=4096 count=1 2>/dev/null | tr -d '\000' | wc -c | tr -d ' \t')
-    [ "$_enonzero" = 0 ] ||
-        fail "$_enonzero bytes of old content survived at the start of userdata"
+    # This proves the whole zeroed range reads back, not that the flash cells
+    # are clear. A comparison also fails on a short read or an I/O error.
+    cmp -s -n 1048576 "$_edev" /dev/zero ||
+        fail "the first MiB of userdata could not be read back as zeros"
     log "userdata start zeroed and read back (it carried ${_etype:-no filesystem})"
 }
 
@@ -381,7 +378,10 @@ metadata_key() {
     # The mount point has to exist: mounting onto a path that is not there fails
     # with ENOENT, which would be reported as a broken /metadata and cost a retry.
     mkdir -p /mnt/metadata-check
-    mount -t ext4 -o ro "$BYNAME/metadata" /mnt/metadata-check 2>/dev/null || return 2
+    if ! _metadata_mount=$(mount -t ext4 -o ro "$BYNAME/metadata" /mnt/metadata-check 2>&1); then
+        log "cannot mount the new /metadata: $_metadata_mount"
+        return 2
+    fi
     if [ -e /mnt/metadata-check/vold/metadata_encryption/key/encrypted_key ]; then
         _mkstate=0
     else
@@ -391,34 +391,26 @@ metadata_key() {
     return $_mkstate
 }
 
+release_partition() {
+    # The check mount can survive an interrupted verification.
+    [ "$2" != metadata ] || umount /mnt/metadata-check 2>/dev/null
+    umount "/$2" 2>/dev/null
+    umount "$1" 2>/dev/null
+    check_released "$1" "/$2"
+}
+
 make_fresh() {
     # $1 device, $2 label, $3 filesystem
     _fdev=$1
     [ -b "$_fdev" ] || fail "no $3 partition at $_fdev"
-    # Both the device and the mount point: the filesystem may be mounted through a
-    # mapper, in which case unmounting the device path alone leaves it in use and
-    # mke2fs -F writes under a live mount.
-    case $2 in
-        metadata) umount /metadata 2>/dev/null ;;
-        cache) umount /cache 2>/dev/null ;;
-    esac
-    umount "$_fdev" 2>/dev/null
-    # mke2fs -F will happily write a fresh superblock under a live mount, and the
-    # probe below then reads the new superblock through the page cache while the
-    # mounted filesystem keeps serving the old contents. Release the mount first -
-    # the recovery keeps /cache mounted, and that is not a reason to refuse - and
-    # give up only when it will not go.
-    umount "/$2" 2>/dev/null || umount -l "/$2" 2>/dev/null
-    _fholders=$(device_holders "$_fdev" "/$2")
-    [ -z "$_fholders" ] ||
-        fail "$2 is still mounted by $(holder_note "$_fholders"); refusing to format under it"
+    release_partition "$_fdev" "$2"
     case $3 in
         ext4)
             # Its output is kept: the reason a format is refused is the only thing
             # that says what to release, and throwing it away leaves the record with
             # a failure and nothing behind it.
             if ! _mkfs=$(mke2fs -t ext4 -F -b 4096 -I 512 -L "$2" "$_fdev" 2>&1); then
-                fail "cannot make $2 afresh: $(echo "$_mkfs" | tr '\n' ' ' | cut -c1-200)"
+                fail "cannot make $2 afresh: $_mkfs"
             fi
             ;;
         *) fail "no recipe for $3 on $2" ;;
@@ -449,7 +441,7 @@ make_data_fs() {
     # what to release or repair, and throwing it away left "cannot make the f2fs
     # filesystem" with nothing behind it in the record.
     if ! _mf2fs=$(/system/bin/make_f2fs -g android -O project_quota,extra_attr "$_ddev" 2>&1); then
-        fail "cannot make the f2fs filesystem on userdata: $(echo "$_mf2fs" | tr '\n' ' ' | cut -c1-200)"
+        fail "cannot make the f2fs filesystem on userdata: $_mf2fs"
     fi
     sync
     [ "$(probe_type "$_ddev")" = f2fs ] ||
@@ -459,9 +451,10 @@ make_data_fs() {
     # usable partition.
     umount /mnt/data-check 2>/dev/null
     mkdir -p /mnt/data-check
-    mount -t f2fs -o ro "$_ddev" /mnt/data-check 2>/dev/null ||
-        fail "the new f2fs filesystem does not mount"
-    umount /mnt/data-check 2>/dev/null || umount -l /mnt/data-check 2>/dev/null
+    if ! _data_mount=$(mount -t f2fs -o ro "$_ddev" /mnt/data-check 2>&1); then
+        fail "the new f2fs filesystem does not mount: $_data_mount"
+    fi
+    umount /mnt/data-check 2>/dev/null
     log "userdata made afresh as f2fs for the ROM to encrypt in place, and it mounts"
 }
 
@@ -485,11 +478,8 @@ preflight() {
     # fatal before the erase.
     [ -x /system/bin/make_f2fs ] || fail "make_f2fs is missing from this ramdisk"
     command -v mke2fs >/dev/null 2>&1 || fail "mke2fs is missing from this ramdisk"
-    # These only make the wipe weaker or unprovable, so they are said out loud
-    # instead of stopping a reset the user asked for.
-    for _pc in blkdiscard dmsetup awk cksum; do
-        command -v "$_pc" >/dev/null 2>&1 ||
-            log "$_pc is missing; the wipe will be weaker than it could be"
+    for _pc in blkdiscard awk cmp; do
+        command -v "$_pc" >/dev/null 2>&1 || fail "$_pc is missing from this ramdisk"
     done
 }
 
@@ -502,16 +492,18 @@ finish_reset() {
     make_fresh "$BYNAME/cache" cache ext4
     clear_misc
     sync
-    rm -f "$MARKER" "$GAVEUP" 2>/dev/null
+    persist_mounted || fail "cannot clear the request from an unmounted /persist"
+    rm -f "$GAVEUP" 2>/dev/null || fail "cannot clear the give-up marker"
+    rm -f "$MARKER" 2>/dev/null
     if [ -f "$MARKER" ]; then
         # A request left behind means the next boot wipes the userdata this run just
         # created, with nobody asking. An emptied marker is discarded by take(), so
         # truncating is a safe last resort where deleting failed.
-        : > "$MARKER" 2>/dev/null
-        [ -s "$MARKER" ] &&
+        : > "$MARKER" 2>/dev/null ||
             fail "the request could not be cleared from /persist"
         log "the request file could not be removed; emptied it instead"
     fi
+    sync || fail "cannot sync the cleared request to /persist"
     log "factory reset complete"
     return 0
 }
@@ -519,15 +511,10 @@ finish_reset() {
 reset() {
     log "factory reset starting"
     preflight
-    release_data || fail "userdata is still mapped or mounted; the wipe cannot be proved"
-    # Record the intent before anything is destroyed, carrying the attempt count the
-    # last failure left. A power cut or a dead battery between the discard and the
-    # filesystem leaves userdata with nothing on it, and only a recorded request can
-    # make the next boot rebuild it: a fail() that never runs cannot write one.
-    write_marker attempt "$(marker_attempts)" ||
-        fail "cannot record the attempt on /persist; nothing was destroyed"
-    sync
-    erase_userdata discard
+    release_data
+    # A known-busy /metadata must stop the wipe before userdata is erased.
+    release_partition "$BYNAME/metadata" metadata
+    erase_userdata
     # The metadata key goes before the new filesystem exists. The other order leaves
     # a plaintext f2fs on userdata while the old key is still on /metadata, and a
     # phone that boots in that window has vold map the new superblock with the old
@@ -545,8 +532,9 @@ reset() {
     # here from replaying the discard on a partition that is already wiped.
     phase=3
     sync
-    write_marker coherent 0 2>/dev/null ||
-        log "cannot record the coherent state; an interrupted finish replays the wipe"
+    if ! write_marker coherent 0 || ! sync; then
+        fail "cannot record the coherent state on /persist"
+    fi
     finish_reset
 }
 
@@ -557,96 +545,63 @@ case "$1" in
         # finished on the next boot either.
         persist_ready ||
             persist_fail "persist is not usable; a reset that cannot be recorded cannot be finished"
-        reset
+        read_marker
+        # The automatic limit must not prevent a manual recovery from a give-up.
+        attempts=0
+        if [ "$phase" = 3 ]; then
+            finish_reset
+        else
+            reset
+        fi
         ;;
     mark)
-        # A request is only worth writing where it can be read back, so this one
-        # keeps the hard requirement.
         persist_ready || persist_fail "cannot record the reset on /persist"
-        # A fresh request from the user clears any attempt count: the retry limit
-        # exists for the automatic retry, not for the person pressing the button.
-        # It clears a give-up too, or the next boot would still refuse to map.
-        write_marker request 0 || persist_fail "cannot record the reset on /persist"
+        read_marker
+        # Pressing Format Data again grants fresh tries, but a failed next boot
+        # must still remember whether userdata was already destroyed.
+        if [ "$phase" = 2 ]; then
+            write_marker retry 0 || persist_fail "cannot record the reset on /persist"
+        else
+            write_marker request 0 || persist_fail "cannot record the reset on /persist"
+        fi
+        sync || persist_fail "cannot sync the request to /persist"
         rm -f "$GAVEUP" "$BLOCKED" 2>/dev/null
-        sync
         log "factory reset recorded for the next boot"
         exit 0
         ;;
     take)
-        # /persist first, then the request: without the partition there is no way to
-        # know whether a reset was asked for, and running one on a guess would
-        # destroy userdata for nothing.
         persist_ready ||
             persist_fail "persist is not usable; cannot tell whether a reset was asked for"
-        if [ ! -f "$MARKER" ]; then
-            # A give-up is the one state where userdata may have no filesystem or a
-            # stale metadata key behind it, so the crypto chain must not be started
-            # on it: mapping it produces a phone that shows "Encryption
-            # unsuccessful" and cannot be repaired from inside the ROM.
-            if [ -f "$GAVEUP" ]; then
-                log "a previous reset gave up; userdata is unfinished"
-                echo "aera-factory: userdata was left unfinished; Format Data is required" >&2
-                exit 1
-            fi
-            if [ -f "$BLOCKED" ]; then
-                # Nothing was destroyed: userdata is intact and only the request is
-                # spent, so this says so and lets the boot carry on.
-                log "a recorded reset was abandoned after failing twice; Format Data has to be pressed again"
-            fi
-            exit 3
-        fi
-        # What was asked for is logged with it, so a wipe that runs at boot can be
-        # traced to the request that caused it.
-        log "recorded request: $(head -n 1 "$MARKER" 2>/dev/null)"
-        # A marker that cannot be read is not a marker that holds no request. The
-        # file is kept, because deleting it would throw away the only record of a
-        # wipe that may have already started.
-        if [ ! -r "$MARKER" ]; then
-            log "the request on $MNT cannot be read; leaving it alone"
-            exit 4
-        fi
-        # Existence alone is not a request: a partial write, or a stray file with
-        # the right name, must never wipe userdata.
-        case "$(marker_kind)" in
+        read_marker
+        case $kind in
+            '')
+                if [ "$phase" = 2 ]; then
+                    log "a previous reset gave up; userdata is unfinished"
+                    echo "aera-factory: userdata was left unfinished; Format Data is required" >&2
+                    exit 1
+                fi
+                if [ -f "$BLOCKED" ]; then
+                    log "a recorded reset was abandoned after failing twice; Format Data has to be pressed again"
+                fi
+                exit 3
+                ;;
             coherent)
-                # userdata and /metadata are already coherent: only /cache and /misc
-                # are left, so nothing may be discarded a second time.
+                # Repeating the discard here would erase a usable filesystem.
                 finish_reset
                 exit $?
                 ;;
-            request|attempt|retry) : ;;
-            *)
-                rm -f "$MARKER" 2>/dev/null
-                log "the marker holds no request; discarded"
-                exit 3
-                ;;
         esac
-        # Another build's marker is a leftover request that must not wipe userdata
-        # weeks later. The guard covers a *request* only: an attempt or a retry is
-        # the record of destruction that already happened, and discarding it would
-        # leave userdata with nothing on it and nothing left to say why. Both ids
-        # have to be real, or a build without the property would throw away every
-        # request a build with it ever wrote.
-        _take_build=$(marker_build)
-        if [ "$(marker_kind)" = request ] && [ -n "$BUILD" ] && [ -n "$_take_build" ] &&
-           [ "$_take_build" != "$BUILD" ]; then
+        log "recorded request: $kind $attempts $_stamp $marker_build"
+        # A request from a previous build can be stale. An attempt or retry
+        # records possible destruction and has to survive a recovery reflash.
+        if [ "$kind" = request ] && [ "$phase" = 1 ] && [ -n "$BUILD" ] &&
+           [ -n "$marker_build" ] && [ "$marker_build" != "$BUILD" ]; then
             rm -f "$MARKER" 2>/dev/null
             log "the recorded request was written by another recovery build; discarded"
             exit 3
         fi
-        if [ "$(marker_kind)" = request ] && [ "$(marker_attempts)" -ge 2 ]; then
-            # Out of tries, and nothing was ever destroyed: the request is done, the
-            # userdata is not. A give-up here would refuse to decrypt intact data.
-            mv -f "$MARKER" "$BLOCKED" 2>/dev/null
-            log "the recorded reset already failed twice before touching userdata; not running it again"
-            echo "aera-factory: the recorded reset keeps failing; userdata is intact" >&2
-            exit 5
-        fi
-        if [ "$(marker_kind)" = retry ] && [ "$(marker_attempts)" -ge 2 ]; then
-            mv -f "$MARKER" "$GAVEUP" 2>/dev/null
-            log "the recorded reset already failed twice; not running it again"
-            echo "aera-factory: the recorded reset keeps failing; use Format Data" >&2
-            exit 1
+        if [ "$attempts" -ge 2 ]; then
+            fail "the recorded reset is out of tries"
         fi
         reset
         ;;

@@ -393,7 +393,7 @@ if [ "$fs_ready_ok" != 1 ]; then
     setprop ctl.stop wpa_supplicant
     skip_wlan0_wait=1
 elif [ -e /dev/wlan ]; then
-    ( echo ON > /dev/wlan ) >/dev/null 2>&1 &
+    ( echo ON > /dev/wlan ) 2>>"$LOG" &
     load_pid=$!
     log "driver load requested in pid $load_pid"
 else
@@ -425,8 +425,11 @@ if [ ! -e /sys/class/net/wlan0 ]; then
     log "wlan0 did not appear; continuing without the radio"
 else
     log "wlan0 appeared after $((i * 100))ms"
-    ifconfig wlan0 up 2>>"$LOG"
-    log "wlan0 up"
+    if ifconfig wlan0 up 2>>"$LOG"; then
+        log "wlan0 up"
+    else
+        log "cannot bring wlan0 up"
+    fi
 fi
 
 start_audio_stack

@@ -5,17 +5,10 @@
 # cannot be released mid-session; the next recovery boot must erase
 # userdata and recreate /metadata before anything maps them again.
 #
-# take answers with a code of its own: 0 the reset ran, 3 nothing was requested,
-# 4 /persist could not be mounted, 5 the reset failed before userdata was touched,
-# 6 userdata was reset and the phone boots but a later step failed, and 1 the
-# reset failed after destroying userdata. Only 1 stops the crypto chain: userdata is intact in
-# every other case, and mapping a half-wiped userdata is what left this phone
-# unable to boot. An answer that is none of these (the script could not run, or
-# was killed) is treated as "nothing happened" rather than as a reason to refuse
-# decryption.
-# Through the shell, not exec: the ramdisk's modes come from the qcom_decrypt
-# package and a lost exec bit would otherwise answer 126 and look like a failed
-# reset, which would cost the user their decryption over a file permission.
+# An unreadable record or a killed reset leaves the state of userdata unknown.
+# Starting crypto in either case could map a partition whose wipe was interrupted.
+# Invoke the script through the shell so recovery file modes cannot prevent it
+# from checking the recorded request.
 /system/bin/sh /system/bin/aera-factory-reset.sh take
 _take=$?
 case $_take in
@@ -25,11 +18,7 @@ case $_take in
         exit 0
         ;;
     3) : ;;
-    4|5)
-        # /persist could not be used, or the reset failed before it destroyed
-        # anything. Either way userdata is intact, and refusing to decrypt it
-        # would cost the user their recovery session over a problem that is not
-        # about their data: log it and carry on.
+    5)
         setprop aera.data.wipe_failed 1
         echo "E:prepdecrypt::the recorded factory reset did not run; userdata was not touched, carrying on" >> /tmp/recovery.log
         echo "prepdecrypt: the recorded factory reset did not run, userdata untouched" > /dev/kmsg 2>/dev/null
@@ -42,21 +31,22 @@ case $_take in
         echo "prepdecrypt: the factory reset reset userdata; a later step failed" > /dev/kmsg 2>/dev/null
         ;;
     1)
-        # userdata was destroyed and the reset did not finish, or a previous reset
-        # gave up: there may be no filesystem to map, so stop and stay visible. The
-        # distinct value is what makes the notice in init.recovery.qcom.rc point at
-        # Format Data only here, and not at the cases where data is intact.
+        # This is the known unfinished wipe, so the init notice points the
+        # user to Format Data.
         setprop aera.data.wipe_failed 2
         echo "E:prepdecrypt::the factory reset destroyed userdata and did not complete; not starting the crypto chain" >> /tmp/recovery.log
         echo "prepdecrypt: userdata may have no filesystem; Format Data is required" > /dev/kmsg 2>/dev/null
         exit 1
         ;;
-    *)
-        # 126/127/137: the script could not run, or was killed. Nothing was wiped,
-        # and refusing to decrypt over a missing file would cost the user their
-        # data for no reason.
+    4)
         setprop aera.data.wipe_failed 1
-        echo "E:prepdecrypt::aera-factory-reset.sh answered $_take; carrying on" >> /tmp/recovery.log
+        echo "E:prepdecrypt::cannot verify the reset state on /persist; crypto was not started" >> /tmp/recovery.log
+        exit 1
+        ;;
+    *)
+        setprop aera.data.wipe_failed 1
+        echo "E:prepdecrypt::reset returned $_take without establishing the state of userdata; crypto was not started" >> /tmp/recovery.log
+        exit 1
         ;;
 esac
 

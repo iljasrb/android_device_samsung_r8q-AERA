@@ -40,37 +40,35 @@ index 8687b1f..5702fa8 100644
  
  #ifdef OF_DISPLAY_FORMAT_FILESYSTEMS_DEBUG_INFO
  	gui_print("DEBUG: Fstab_File_System=%s\n", Fstab_File_System.c_str());
-@@ -2339,7 +2356,36 @@ bool TWPartition::Wipe_Encryption() {
+@@ -2339,7 +2356,34 @@ bool TWPartition::Wipe_Encryption() {
  	gui_print("DEBUG: Format_Target_File_System=%s\n", the_wipe_fs.c_str());
  #endif
  
 -	if (Wipe(the_wipe_fs)) {
-+	// Match Lineage recovery: metadata-encrypted data must be wiped raw and
-+	// formatted by vold on the first Android boot. Pre-creating the FBE layout
-+	// (or mkfs'ing /data here) leaves Android unable to prepare user 0.
++	// The raw reset also recreates /metadata. Keeping the old key would
++	// make vold map the new userdata filesystem with the wrong key.
 +	raw_metadata_wipe = !Key_Directory.empty();
 +	if (raw_metadata_wipe) {
-+		// The reset is one script so that every way into it means the same
-+		// thing: release the mapping over userdata, discard it, write zeros
-+		// over its start, read that back, recreate /metadata and /cache, and
-+		// clear the bootloader command block. A discard the storage quietly
-+		// ignores leaves the old filesystem and every old FBE key behind,
-+		// which is a wipe that reports success and keeps the phone locked.
 +		LOGINFO("AERA: factory reset through aera-factory-reset.sh\n");
-+		// Exec_Cmd() answers pclose()'s wait status, not the script's exit code, so a
-+		// code arrives shifted left by 8. Code 6 says userdata was reset and the phone
-+		// boots but a later step failed, which is a wipe that happened: reporting it as
-+		// a failure is what makes a person press Format Data again over nothing.
-+		const int reset_status =
-+			TWFunc::Exec_Cmd("/system/bin/sh /system/bin/aera-factory-reset.sh --now");
-+		wiped = (reset_status == 0);
-+		if (!wiped && reset_status == (6 << 8))
-+			{
-+				LOGINFO("AERA: userdata was reset; a later step of the reset failed\n");
-+				wiped = true;
-+			}
-+		if (!wiped)
-+			LOGINFO("AERA: the factory reset could not be proved; not reporting it as done\n");
++		// The output overload returns the encoded wait status. Exit 6 means
++		// userdata is already usable, so repeating the format would erase it again.
++		std::string reset_output;
++		const int reset_status = TWFunc::Exec_Cmd(
++			"/system/bin/sh /system/bin/aera-factory-reset.sh --now 2>&1", reset_output);
++		if (!reset_output.empty())
++			LOGINFO("AERA: %s\n", reset_output.c_str());
++		wiped = (reset_status == 0 || reset_status == (6 << 8));
++		if (reset_status == (6 << 8))
++			LOGINFO("AERA: userdata was reset; a later step of the reset failed\n");
++		if (wiped) {
++			Can_Be_Mounted = true;
++		} else {
++			LOGINFO("AERA: reset failed (wait status %d)\n", reset_status);
++			// The failure path and the partition refresh both try to mount.
++			// Only exit 5 establishes that userdata was untouched.
++			if (reset_status != (5 << 8))
++				Can_Be_Mounted = false;
++		}
 +	} else {
 +		wiped = Wipe(the_wipe_fs);
 +	}
@@ -78,7 +76,7 @@ index 8687b1f..5702fa8 100644
  		Has_Data_Media = Save_Data_Media;
  		DataManager::SetValue(TW_IS_ENCRYPTED, 0);
  #ifndef TW_OEM_BUILD
-@@ -2356,7 +2401,7 @@ bool TWPartition::Wipe_Encryption() {
+@@ -2356,7 +2400,7 @@ bool TWPartition::Wipe_Encryption() {
  			}
  		}
  		ret = true;
@@ -91,7 +89,7 @@ diff --git a/partitionmanager.cpp b/partitionmanager.cpp
 index d04b64a..e2bc5c6 100755
 --- a/partitionmanager.cpp
 +++ b/partitionmanager.cpp
-@@ -2468,11 +2468,14 @@ int TWPartitionManager::Format_Data(void) {
+@@ -2468,11 +2468,17 @@ int TWPartitionManager::Format_Data(void) {
  	}
  
  	if (ret) {
@@ -100,13 +98,16 @@ index d04b64a..e2bc5c6 100755
 -		Wipe_By_Path("/metadata");
 -		usleep(2048);
 -		#endif
-+		// Lineage WipeData also clears cache and metadata.
-+		if (Find_Partition_By_Path("/cache") != NULL)
-+			Wipe_By_Path("/cache");
-+		if (Find_Partition_By_Path("/metadata") != NULL) {
-+			usleep(2048);
-+			Wipe_By_Path("/metadata");
-+			usleep(2048);
++		// The raw reset already accounts for both partitions. Wiping them
++		// again would bypass its verification and retry record.
++		if (dat->Key_Directory.empty()) {
++			if (Find_Partition_By_Path("/cache") != NULL)
++				Wipe_By_Path("/cache");
++			if (Find_Partition_By_Path("/metadata") != NULL) {
++				usleep(2048);
++				Wipe_By_Path("/metadata");
++				usleep(2048);
++			}
 +		}
  		TWFunc::check_and_run_script(TW_FORMAT_DATA_SCRIPT, "Format Data Script");
  	}

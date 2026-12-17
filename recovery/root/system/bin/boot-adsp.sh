@@ -11,8 +11,8 @@ if [ ! -e "$NODE" ]; then
     echo "boot-adsp: no $NODE; the ADSP cannot be brought out of reset" > /dev/kmsg 2>/dev/null
     exit 1
 fi
-if ! echo 1 > "$NODE" 2>/dev/null; then
-    echo "boot-adsp: the ADSP refused the boot request" > /dev/kmsg 2>/dev/null
+if ! _error=$(echo 1 2>&1 > "$NODE"); then
+    echo "boot-adsp: the ADSP refused the boot request: $_error" > /dev/kmsg 2>/dev/null
     exit 1
 fi
 echo "boot-adsp: ADSP boot requested" > /dev/kmsg 2>/dev/null

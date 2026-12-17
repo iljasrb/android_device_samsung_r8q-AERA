@@ -76,9 +76,8 @@ on fs
 on post-fs-data
     mkdir /data/vendor/keymaster
 
-# prepdecrypt refuses to start the crypto chain when a recorded factory reset
-# destroyed userdata and did not finish, and marks that case with the value 2: the
-# other failures leave userdata intact and must not send anyone to Format Data.
+# Only a known unfinished wipe warrants asking the user to run Format Data.
+# An unreadable record also stops crypto, with the reason in the recovery log.
 on property:aera.data.wipe_failed=2
     write /dev/kmsg "aera-factory: userdata was left unfinished; Format Data is required"
 
