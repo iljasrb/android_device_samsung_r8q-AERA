@@ -52,8 +52,20 @@ int main(int argc, char **argv) {
 
     // A mount or unmount of userdata in recovery must never propagate into a
     // daemon's namespace. Each service sees the same RAM-backed state folder.
-    if (unshare(CLONE_NEWNS) || mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) ||
-        mount("/tmp/aera-wlan-data", "/data", NULL, MS_BIND, NULL)) {
+    if (unshare(CLONE_NEWNS) || mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL)) {
+        return fail("isolate WLAN userdata");
+    }
+    // The namespace starts as a copy of recovery's mounts, and a copy of a mount
+    // keeps its filesystem busy: e2fsprogs then refuses to format the partition as
+    // "in use by the system", even with -F, for as long as a daemon runs. A wipe
+    // runs in recovery's own namespace, so it cannot release these itself. The
+    // daemons read none of them, so drop the ones recovery formats before the RAM
+    // copy goes over /data. A path recovery had not mounted answers ENOENT and is
+    // already free.
+    static const char *const recovery_formats[] = {"/cache", "/metadata", "/external_sd", "/data"};
+    for (size_t i = 0; i < sizeof(recovery_formats) / sizeof(recovery_formats[0]); ++i)
+        umount2(recovery_formats[i], MNT_DETACH);
+    if (mount("/tmp/aera-wlan-data", "/data", NULL, MS_BIND, NULL)) {
         return fail("isolate WLAN userdata");
     }
 

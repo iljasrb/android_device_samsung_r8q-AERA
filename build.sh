@@ -655,6 +655,13 @@ patch_repo "$recovery_mod" \
     "$root_dir/patches/generic/recovery-nas-revive-connection.patch" \
     nas/native/filesystem.c 'NAS connection re-established'
 
+# e2fsprogs refuses some partitions as "apparently in use" on this kernel while
+# nothing holds or maps them, which made every wipe of them fail. Ask again with
+# -F, as the factory reset already does, once the partition is unmounted.
+patch_repo "$recovery_mod" \
+    "$root_dir/patches/generic/recovery-mke2fs-retry-when-in-use.patch" \
+    partition.cpp 'retrying with -F'
+
 # The installer zip's debug vars dump would otherwise list the builder's
 # absolute tree path.
 patch_repo "$vendor_recovery" "$root_dir/patches/generic/recovery-build-vars-redact.patch" \

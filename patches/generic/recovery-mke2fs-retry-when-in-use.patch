@@ -1,0 +1,26 @@
+--- a/partition.cpp
++++ b/partition.cpp
+@@ -2631,8 +2631,22 @@
+ 	Command += " " + Actual_Block_Device + " " + size_str;
+ 	LOGINFO("mke2fs command: %s\n", Command.c_str());
+ 
+-	ret = TWFunc::Exec_Cmd(Command);
++	std::string mkfs_output;
++	// e2fsprogs writes its refusal to stderr, so capture both streams.
++	ret = TWFunc::Exec_Cmd(Command, mkfs_output, true);
++	if (ret && mkfs_output.find("apparently in use") != std::string::npos) {
++		// e2fsprogs refuses a partition it believes something has open, and on this
++		// kernel it says so for partitions that nothing holds and nothing maps: every
++		// wipe of them failed while the factory reset, which passes -F, worked. The
++		// partition is already unmounted above, so ask again with the flag.
++		LOGINFO("mke2fs refused %s as in use; retrying with -F\n", Actual_Block_Device.c_str());
++		Command.insert(std::string("mke2fs ").size(), "-F ");
++		LOGINFO("mke2fs command: %s\n", Command.c_str());
++		ret = TWFunc::Exec_Cmd(Command, mkfs_output, true);
++	}
+ 	if (ret) {
++		if (!mkfs_output.empty())
++			LOGINFO("mke2fs said: %s\n", mkfs_output.c_str());
+ 		gui_msg(Msg(msg::kError, "unable_to_wipe=Unable to wipe {1}.")(Display_Name));
+ 		return false;
+ 	}
