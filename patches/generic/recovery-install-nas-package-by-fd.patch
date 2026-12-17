@@ -1,0 +1,19 @@
+--- a/twrpinstall/twinstall.cpp
++++ b/twrpinstall/twinstall.cpp
+@@ -803,6 +803,16 @@
+ 		LOGINFO("Reading the sideload package through its file descriptor\n");
+ 		package = Package::CreateFilePackage(
+ 			path, std::bind(&DataManager::SetProgress, std::placeholders::_1));
++	} else if (path != NULL && PartitionManager.Is_NAS_Path(path)) {
++		// The share is a FUSE filesystem of this project's own, and mapping a package
++		// that lives there faults its pages in over the network: a link that drops
++		// under a fault kills recovery with SIGBUS instead of failing the install,
++		// and a 1.4 GB image cannot be paged across the share without thrashing.
++		// Read it through the descriptor, so a broken connection is reported as the
++		// error it is.
++		LOGINFO("Reading the package on the share through its file descriptor\n");
++		package = Package::CreateFilePackage(
++			path, std::bind(&DataManager::SetProgress, std::placeholders::_1));
+ 	} else {
+ 		package = Package::CreateMemoryPackage(path);
+ 	}
