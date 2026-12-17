@@ -40,7 +40,7 @@ index 8687b1f..5702fa8 100644
  
  #ifdef OF_DISPLAY_FORMAT_FILESYSTEMS_DEBUG_INFO
  	gui_print("DEBUG: Fstab_File_System=%s\n", Fstab_File_System.c_str());
-@@ -2339,7 +2356,25 @@ bool TWPartition::Wipe_Encryption() {
+@@ -2339,7 +2356,36 @@ bool TWPartition::Wipe_Encryption() {
  	gui_print("DEBUG: Format_Target_File_System=%s\n", the_wipe_fs.c_str());
  #endif
  
@@ -57,7 +57,18 @@ index 8687b1f..5702fa8 100644
 +		// ignores leaves the old filesystem and every old FBE key behind,
 +		// which is a wipe that reports success and keeps the phone locked.
 +		LOGINFO("AERA: factory reset through aera-factory-reset.sh\n");
-+		wiped = TWFunc::Exec_Cmd("/system/bin/sh /system/bin/aera-factory-reset.sh --now") == 0;
++		// Exec_Cmd() answers pclose()'s wait status, not the script's exit code, so a
++		// code arrives shifted left by 8. Code 6 says userdata was reset and the phone
++		// boots but a later step failed, which is a wipe that happened: reporting it as
++		// a failure is what makes a person press Format Data again over nothing.
++		const int reset_status =
++			TWFunc::Exec_Cmd("/system/bin/sh /system/bin/aera-factory-reset.sh --now");
++		wiped = (reset_status == 0);
++		if (!wiped && reset_status == (6 << 8))
++			{
++				LOGINFO("AERA: userdata was reset; a later step of the reset failed\n");
++				wiped = true;
++			}
 +		if (!wiped)
 +			LOGINFO("AERA: the factory reset could not be proved; not reporting it as done\n");
 +	} else {
@@ -67,7 +78,7 @@ index 8687b1f..5702fa8 100644
  		Has_Data_Media = Save_Data_Media;
  		DataManager::SetValue(TW_IS_ENCRYPTED, 0);
  #ifndef TW_OEM_BUILD
-@@ -2356,7 +2390,7 @@ bool TWPartition::Wipe_Encryption() {
+@@ -2356,7 +2401,7 @@ bool TWPartition::Wipe_Encryption() {
  			}
  		}
  		ret = true;
