@@ -4,17 +4,17 @@
     "r8q": {
       "version": "R1.0",
       "build_type": "Beta",
-      "build_time": 1797517599,
+      "build_time": 1797542419,
       "filename": "AERA-R1.0-Beta-Unofficial-r8q.zip",
-      "size": 114753326,
-      "sha256": "8363a53449900322e828bf4407e43eb746fcbc8db6428086cda4c4b8477fbe2d",
-      "ota_url": "https://github.com/iljasrb/android_device_samsung_r8q-AERA/releases/download/r8q-1797517599/AERA-R1.0-Beta-Unofficial-r8q.zip",
+      "size": 114816764,
+      "sha256": "0478a2617495b0be8e911ecf4c15cb9638b823dee71651da652855bd19cfb7ed",
+      "ota_url": "https://github.com/iljasrb/android_device_samsung_r8q-AERA/releases/download/r8q-1797542419/AERA-R1.0-Beta-Unofficial-r8q.zip",
       "changelog": [
-        "Recovery now carries the Qualcomm WLAN daemons, the QCA6390 firmware, and their libraries in its own ramdisk, so Wi-Fi no longer depends on the installed ROM's vendor partition.",
-        "Each WLAN daemon runs in its own mount namespace over a RAM-backed userdata, so recovery Wi-Fi leaves no sockets or stale state in the real /data.",
-        "Unlocking after a userdata remount reuses the FBE metadata mapper instead of the raw partition, which fixes the failed /data mount that could follow.",
-        "Installing a package now refuses to start while the ROM's vendor mounts are still in the way.",
-        "Updates now come from GitHub releases, and the in-recovery updater reads the catalog this repository serves."
+        "Format Data now completes during the session instead of deferring to a restart, and the recorded factory reset runs before anything mounts userdata or the metadata partition.",
+        "A package can be installed straight from the network share, and the share reconnects after a drop instead of staying offline.",
+        "Recovery Wi-Fi no longer restarts the radio under a running transfer, and a link the kernel reports up is kept rather than remade.",
+        "The Wi-Fi repair, and any refused package or format, now say what actually happened.",
+        "The assembled ramdisk is verified against the tree that produced it before an image is shipped."
       ]
     }
   }
