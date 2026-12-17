@@ -197,6 +197,47 @@ persist_ready() {
     return 1
 }
 
+# The processes that have a partition mounted, in their own namespace or in this
+# one. A mount in another process's namespace keeps the block device in use even
+# after this namespace has let go, and the kernel then refuses the exclusive open
+# that make_f2fs needs, saying only "In use by the system!". The WLAN bring-up is
+# what does this to userdata: its daemons are started with /data visible and keep
+# it mounted after the recovery has unmounted it, and a wipe that ran into it used
+# to zero userdata's superblock under a live mount and then stop at the format.
+device_holders() {
+    # $1 device, $2 its mount point when it has one.
+    # /proc/mounts names the real node (/dev/block/sda36), never the by-name
+    # symlink the scripts use, so both sides are resolved before they are compared;
+    # comparing the two directly never matched, and the proof passed while the
+    # partition was mounted.
+    # One pass over every process's mount table: a recovery has hundreds of them,
+    # and a fork per process would make the check slow enough to be skipped.
+    _hdev=$(readlink -f "$1" 2>/dev/null)
+    awk -v real="$_hdev" -v byname="$1" -v mp="${2:-}" '
+        (real != "" && $1 == real) || $1 == byname || (mp != "" && $2 == mp) {
+            if (!(FILENAME in seen)) {
+                seen[FILENAME] = 1
+                print FILENAME
+            }
+        }' /proc/[0-9]*/mounts 2>/dev/null |
+        sed -e 's|^/proc/||' -e 's|/mounts$||' | sort -un
+}
+
+data_holders() {
+    device_holders "$BYNAME/userdata" /data
+}
+
+# "412 process(es), starting at pid 1 2 3" for a holder list. The record line has to
+# stay short and still name something to look at; counting the pid list with wc -l
+# said one however many there were, because they are printed on a single line.
+holder_note() {
+    _hn=$(printf '%s\n' "$1" | grep -c . 2>/dev/null)
+    case $_hn in
+        ''|*[!0-9]*) _hn=0 ;;
+    esac
+    echo "$_hn process(es), starting at pid $(printf '%s\n' "$1" | head -3 | tr '\n' ' ')"
+}
+
 # Everything that can hold userdata open has to be gone first, or the erase writes
 # into a mapping that is discarded with it. This fails closed: without dmsetup the
 # script cannot tell whether the mapping is still there, and "probably gone" is not
@@ -233,8 +274,27 @@ release_data() {
     done
     [ -x "$_dm" ] && "$_dm" info userdata >/dev/null 2>&1 && return 1
     # A mount that survived the loop would be written through by dd and make_f2fs.
-    awk -v dev="$BYNAME/userdata" '$1 == dev {found = 1} END {exit !found}' /proc/mounts &&
-        return 1
+    # Our own namespace is not the whole story: the daemons have their own, and a
+    # device that is mounted there cannot be formatted either. They are stopped
+    # here rather than left to fail the erase: none of them outlives the reset, and
+    # the alternative is a wipe that destroys the superblock and stops.
+    _left=$(data_holders)
+    if [ -n "$_left" ]; then
+        for _svc in wpa_supplicant cnss-daemon macloader qrtr-ns; do
+            setprop ctl.stop "$_svc" 2>/dev/null
+        done
+        _i=0
+        while [ -n "$_left" ] && [ "$_i" -lt 30 ]; do
+            sleep 0.2
+            _i=$((_i + 1))
+            _left=$(data_holders)
+        done
+        if [ -n "$_left" ]; then
+            log "userdata is still mounted by $(holder_note "$_left")"
+            return 1
+        fi
+        log "stopped the services that held userdata mounted"
+    fi
     return 0
 }
 
@@ -268,6 +328,12 @@ erase_userdata() {
     _ebefore=$(dd if="$_edev" bs=4096 count=1 2>/dev/null | cksum)
     # Only now, with the partition present and probed, does anything get destroyed:
     # a missing userdata node above must still report "nothing was touched".
+    # The release is a second old by now and a storage event can mount userdata
+    # again, so the one condition that makes the erase unprovable is checked here
+    # too, while nothing has been written yet.
+    _eholders=$(data_holders)
+    [ -z "$_eholders" ] ||
+        fail "userdata is in use by $(holder_note "$_eholders"); nothing was erased"
     phase=2
     case $1 in
         discard)
@@ -339,13 +405,21 @@ make_fresh() {
     umount "$_fdev" 2>/dev/null
     # mke2fs -F will happily write a fresh superblock under a live mount, and the
     # probe below then reads the new superblock through the page cache while the
-    # mounted filesystem keeps serving the old contents.
-    awk -v d="$_fdev" '$1 == d { f = 1 } END { exit !f }' /proc/mounts &&
-        fail "$2 is still mounted; refusing to format under it"
+    # mounted filesystem keeps serving the old contents. Release the mount first -
+    # the recovery keeps /cache mounted, and that is not a reason to refuse - and
+    # give up only when it will not go.
+    umount "/$2" 2>/dev/null || umount -l "/$2" 2>/dev/null
+    _fholders=$(device_holders "$_fdev" "/$2")
+    [ -z "$_fholders" ] ||
+        fail "$2 is still mounted by $(holder_note "$_fholders"); refusing to format under it"
     case $3 in
         ext4)
-            mke2fs -t ext4 -F -b 4096 -I 512 -L "$2" "$_fdev" >/dev/null 2>&1 ||
-                fail "cannot make $2 afresh"
+            # Its output is kept: the reason a format is refused is the only thing
+            # that says what to release, and throwing it away leaves the record with
+            # a failure and nothing behind it.
+            if ! _mkfs=$(mke2fs -t ext4 -F -b 4096 -I 512 -L "$2" "$_fdev" 2>&1); then
+                fail "cannot make $2 afresh: $(echo "$_mkfs" | tr '\n' ' ' | cut -c1-200)"
+            fi
             ;;
         *) fail "no recipe for $3 on $2" ;;
     esac
@@ -370,9 +444,13 @@ make_data_fs() {
     # No size is passed on purpose. The recovery's shell does its arithmetic 32 bits
     # wide, so a 115 GB partition divided into blocks lands on a negative number;
     # make_f2fs measures the device itself when it is given none.
-    /system/bin/make_f2fs -g android -O project_quota,extra_attr "$_ddev" \
-        >/dev/null 2>&1 ||
-        fail "cannot make the f2fs filesystem on userdata"
+    #
+    # Its output is kept: the reason a format is refused is the only thing that says
+    # what to release or repair, and throwing it away left "cannot make the f2fs
+    # filesystem" with nothing behind it in the record.
+    if ! _mf2fs=$(/system/bin/make_f2fs -g android -O project_quota,extra_attr "$_ddev" 2>&1); then
+        fail "cannot make the f2fs filesystem on userdata: $(echo "$_mf2fs" | tr '\n' ' ' | cut -c1-200)"
+    fi
     sync
     [ "$(probe_type "$_ddev")" = f2fs ] ||
         fail "userdata does not probe as f2fs after the format"
@@ -441,7 +519,7 @@ finish_reset() {
 reset() {
     log "factory reset starting"
     preflight
-    release_data || fail "userdata is still mapped; the wipe cannot be proved"
+    release_data || fail "userdata is still mapped or mounted; the wipe cannot be proved"
     # Record the intent before anything is destroyed, carrying the attempt count the
     # last failure left. A power cut or a dead battery between the discard and the
     # filesystem leaves userdata with nothing on it, and only a recorded request can
