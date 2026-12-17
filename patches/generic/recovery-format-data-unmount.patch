@@ -2,14 +2,21 @@ diff --git a/aeraui/platform/aera_backend.cpp b/aeraui/platform/aera_backend.cpp
 index 7176b32f..1ac2fe06 100644
 --- a/aeraui/platform/aera_backend.cpp
 +++ b/aeraui/platform/aera_backend.cpp
-@@ -2006,8 +2045,69 @@ static int RecoveryRunJobImpl(const JobRequest &request) {
+@@ -2006,8 +2045,76 @@ static int RecoveryRunJobImpl(const JobRequest &request) {
        property_set("sys.usb.config", "none");
        usleep(300000);
      }
-+    // Nothing here stops a crypto service: this recovery has no gatekeeperd, and
-+    // its keystore2 works in /tmp/misc/keystore, so it never holds /data - and
-+    // stopping it would leave it dead, since it is started once from a property
-+    // trigger. What holds /data is a mount, so the mounts are what is released.
++    // The crypto consumers chdir into /data and keep it busy, so the metadata
++    // mapping can never be dropped and every wipe has to be deferred to a restart,
++    // which the user sees as the phone rebooting for no reason. Both services are
++    // started again from their own property triggers, so stopping them here costs
++    // nothing beyond this operation.
++    for (const char *service : {"gatekeeperd", "keystore2"}) {
++      if (android::base::GetProperty(std::string("init.svc.") + service, "") ==
++          "running") {
++        property_set("ctl.stop", service);
++      }
++    }
 +    //
 +    // dm-backed mounts (vendor, vendor_dlkm, metadata) stay attached: detaching
 +    // them lazily does not help Format_Data, so the pending-format restart below
@@ -65,7 +72,7 @@ index 7176b32f..1ac2fe06 100644
 +      if (TWFunc::Exec_Cmd("/system/bin/sh /system/bin/aera-factory-reset.sh mark") == 0) {
 +        result = 0;
 +        TWFunc::SetPerformanceMode(false);
-+        gui_msg(Msg("aera_format_restart=Formatting data, recovery will restart."));
++        gui_msg(Msg("aera_format_restart=The phone reboots now; userdata is wiped during the restart."));
 +        property_set("sys.powerctl", "reboot,recovery");
 +        return 0;
 +      }

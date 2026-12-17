@@ -1,0 +1,48 @@
+diff --git a/aeraui/features/update/payload_inspector.cpp b/aeraui/features/update/payload_inspector.cpp
+index a409f03..23cb13f 100644
+--- a/aeraui/features/update/payload_inspector.cpp
++++ b/aeraui/features/update/payload_inspector.cpp
+@@ -183,17 +183,38 @@ Info InspectZip(const std::string &path, bool read_arb) {
+   Info info;
+   int fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+   struct stat file_info {};
+-  if (fd < 0 || fstat(fd, &file_info) != 0 || !S_ISREG(file_info.st_mode)) {
+-    if (fd >= 0) close(fd);
+-    info.error = "The selected package could not be opened.";
++  if (fd < 0) {
++    // The reason belongs in the message: a missing file, a refused network share
++    // and a directory all used to read as "could not be opened".
++    info.error = std::string("The selected package could not be opened: ") +
++                 strerror(errno) + ".";
++    return info;
++  }
++  if (fstat(fd, &file_info) != 0) {
++    const int stat_errno = errno;
++    close(fd);
++    info.error = std::string("The selected package could not be read: ") +
++                 strerror(stat_errno) + ".";
++    return info;
++  }
++  if (!S_ISREG(file_info.st_mode)) {
++    close(fd);
++    info.error = "The selected package is not a regular file.";
+     return info;
+   }
+ 
+   ZipArchiveHandle archive = nullptr;
+-  if (OpenArchiveFd(fd, path.c_str(), &archive, true) != 0) {
++  const int32_t zip_status = OpenArchiveFd(fd, path.c_str(), &archive, true);
++  if (zip_status != 0) {
+     if (archive) CloseArchive(archive);
+     else close(fd);
+-    info.error = "The selected file is not a valid ZIP package.";
++    // Likewise here: a missing end of central directory, a read the storage
++    // answered short, and a malformed central directory are all one message
++    // otherwise, and they are fixed in completely different places.
++    const std::string reason = ErrorCodeString(zip_status);
++    fprintf(stderr, "InspectZip: %s: OpenArchiveFd %d (%s)\n", path.c_str(),
++            zip_status, reason.c_str());
++    info.error = "The selected file is not a valid ZIP package: " + reason + ".";
+     return info;
+   }
+ 

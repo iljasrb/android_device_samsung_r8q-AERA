@@ -586,6 +586,13 @@ patch_repo "$recovery_mod" \
     "$root_dir/patches/generic/recovery-fbe-format-lineage.patch" \
     partition.cpp 'factory reset through aera-factory-reset.sh'
 
+# "not a valid ZIP package" covered a missing end of central directory, a short read
+# and a malformed central directory alike; a package on a network share needs to say
+# which, or the next report is as blind as this one.
+patch_repo "$recovery_mod" \
+    "$root_dir/patches/generic/recovery-package-inspect-reason.patch" \
+    aeraui/features/update/payload_inspector.cpp 'ErrorCodeString(zip_status)'
+
 # Accept bare partition names (boot) as well as paths (/boot) in the CLI.
 patch_repo "$recovery_mod" \
     "$root_dir/patches/generic/recovery-cli-part-paths.patch" \
@@ -638,6 +645,21 @@ done
 # Existence is not enough: a tool packaged without its exec bit is a tool that is
 # not there for a shell, and an interrupted build leaves the previous copy of a
 # script in place while the image looks fine. Both are checked here.
+# The ramdisk holds symlinks such as sbin/resetprop -> /system/bin/resetprop, and
+# the test -x would follow that to the host's /system, which is not this root, so
+# an absolute link is resolved inside the ramdisk before it is tested.
+exec_in_ramdisk() {
+    local rel="$1" p="$ramdisk/$1" target
+    if [[ -L "$p" ]]; then
+        target="$(readlink "$p")"
+        if [[ "$target" = /* ]]; then
+            p="$ramdisk$target"
+        else
+            p="$(dirname "$p")/$target"
+        fi
+    fi
+    [[ -f "$p" && -x "$p" ]]
+}
 for exe in \
     system/bin/aera-factory-reset.sh \
     system/bin/prepdecrypt.sh \
@@ -646,15 +668,10 @@ for exe in \
     system/bin/boot-adsp.sh \
     system/bin/make_f2fs \
     system/bin/busybox \
-    system/bin/resetprop sbin/resetprop \
+    system/bin/resetprop \
+    sbin/resetprop \
     sbin/dmsetup; do
-    # A pair in one word means either location is accepted: the scripts look for
-    # resetprop in both places, so a ramdisk that ships one of them is fine.
-    found=0
-    for path in $exe; do
-        [[ -x "$ramdisk/$path" ]] && found=1
-    done
-    [[ "$found" = 1 ]] || {
+    exec_in_ramdisk "$exe" || {
         printf 'Not executable in the assembled recovery root: %s\n' "$exe" >&2
         exit 1
     }
