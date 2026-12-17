@@ -400,9 +400,21 @@ metadata_key() {
 release_partition() {
     # The check mount can survive an interrupted verification.
     [ "$2" != metadata ] || umount /mnt/metadata-check 2>/dev/null
-    umount "/$2" 2>/dev/null
-    umount "$1" 2>/dev/null
-    check_released "$1" "/$2"
+    # init mounts /metadata from the fstab while recovery starts, so a reset that
+    # runs at that moment can lose the race to it and find it still mounted. Ask
+    # again for a few seconds instead of failing the whole reset over that.
+    _rp_tries=0
+    _rp_released=0
+    while [ "$_rp_tries" -lt 20 ]; do
+        umount "/$2" 2>/dev/null
+        umount "$1" 2>/dev/null
+        if _rp_holders=$(device_holders "$1" "/$2"); then
+            [ -n "$_rp_holders" ] || { _rp_released=1; break; }
+        fi
+        _rp_tries=$((_rp_tries + 1))
+        sleep 0.5
+    done
+    [ "$_rp_released" = 1 ] || check_released "$1" "/$2"
 }
 
 make_fresh() {

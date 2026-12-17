@@ -82,15 +82,7 @@ start_audio_stack() {
     # /vendor/bin. That is only ever the recovery's own ramdisk. If an installer
     # left Android's real vendor partition mounted at /vendor, the mount and the
     # binaries would write into the phone's vendor partition, so refuse instead.
-    # An unreadable type is not evidence of a foreign vendor: the mount check below
-    # is the honest test for that, and guessing here would cost the audio stack.
-    case "$(stat -f -c %T /vendor 2>/dev/null)" in
-        ''|rootfs|tmpfs) ;;
-        *)
-            log "audio skipped: the ROM's vendor is in the way at /vendor"
-            return 0
-            ;;
-    esac
+    # One test, and it is the honest one: anything mounted at /vendor shows up here.
     if grep -q ' /vendor ' /proc/mounts; then
         log "audio skipped: a vendor mount is in the way at /vendor"
         return 0

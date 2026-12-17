@@ -1,0 +1,40 @@
+--- a/aera_wifi_dispatcher.cpp
++++ b/aera_wifi_dispatcher.cpp
+@@ -4,6 +4,7 @@
+ #include <chrono>
+ #include <condition_variable>
+ #include <cstdint>
++#include <fstream>
+ #include <mutex>
+ #include <string>
+ #include <thread>
+@@ -39,6 +40,20 @@
+ 
+ bool LinkConnected() {
+     return DataManager::GetIntValue("tw_wlan_connected") == 1;
++}
++
++// The kernel reports the carrier without asking the supplicant, which is the only
++// answer that stays true while the control interface is busy. A connected link is
++// never scanned here: a scan takes the radio off-channel and drops whatever is
++// running over it, which is how an install from the network share was cut off
++// seconds after it started.
++bool LinkUp() {
++    std::string iface = DataManager::GetStrValue("tw_wlan_iface");
++    if (iface.empty()) iface = "wlan0";
++    std::ifstream state("/sys/class/net/" + iface + "/operstate");
++    std::string value;
++    std::getline(state, value);
++    return value == "up";
+ }
+ 
+ void Publish(const char* state) {
+@@ -117,7 +132,7 @@
+         Wlan::Disconnect();
+ 
+     PublishRestingState();
+-    if (LinkConnected()) return;
++    if (LinkConnected() || LinkUp()) return;
+     RefreshAccessPoints();
+ 
+     if (!auto_connect || LinkConnected())

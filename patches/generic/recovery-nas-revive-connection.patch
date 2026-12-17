@@ -1,0 +1,43 @@
+--- a/nas/native/filesystem.c
++++ b/nas/native/filesystem.c
+@@ -50,6 +50,22 @@
+     if (fs.offline) return -ENOTCONN;
+     return (!strcmp(fs.config->type,"smb") ? fs.remote.smb!=NULL : fs.remote.sftp!=NULL) ? 0 : -ENOTCONN;
+ }
++/* A lost connection ends the session that hit it, not the mount. The browser and
++ * an install both start by opening a file, so the connection is made again there
++ * instead of answering ENOTCONN until the share is mounted anew. Attempts are
++ * spaced out: a server that is really gone costs one stall, not every operation. */
++static int revive(void) {
++    static double attempted;
++    if (!fs.offline) return 0;
++    if (nf_now()-attempted<3.0) return -ENOTCONN;
++    attempted=nf_now();
++    fs.offline=0;
++    fs.backend->disconnect(&fs.remote);
++    int rc=fs.backend->connect(&fs.remote,fs.config,0);
++    if (rc) { fs.offline=1;return rc; }
++    nf_log(fs.config,"NAS connection re-established",0);
++    return 0;
++}
+ static void status_update(int force) {
+     if (!*fs.config->status_file || (!force && nf_now()-fs.status_time<0.25)) return;
+     fs.status_time=nf_now();
+@@ -279,6 +295,8 @@
+     return rc ? rc : closed;
+ }
+ static int open_file(const char *path,mode_t mode,struct fuse_file_info *info,int create) {
++    int revived=revive();
++    if (revived) return revived;
+     if (healthy()) return -ENOTCONN;
+     struct nf_file *f=calloc(1,sizeof(*f));
+     if (!f) return -ENOMEM;
+@@ -321,6 +339,8 @@
+ static int nf_open(const char *p,struct fuse_file_info *f) { return open_file(p,0666,f,0); }
+ static int nf_create(const char *p,mode_t mode,struct fuse_file_info *f) { return open_file(p,mode,f,1); }
+ static int nf_getattr(const char *p,struct stat *st,struct fuse_file_info *info) {
++    int revived=revive();
++    if (revived) return revived;
+     if (healthy()) return -ENOTCONN;
+     char path[8192];int rc=nf_path(fs.config,p,path,sizeof(path));
+     struct nf_file *f=info ? (void *)(uintptr_t)info->fh : NULL;

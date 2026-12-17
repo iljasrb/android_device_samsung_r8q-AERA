@@ -9,6 +9,15 @@
 # Starting crypto in either case could map a partition whose wipe was interrupted.
 # Invoke the script through the shell so recovery file modes cannot prevent it
 # from checking the recorded request.
+#
+# Recovery itself finishes the recorded reset before it processes the fstab, so by
+# the time this service runs the request has already been handled. Asking again
+# would spend a second recorded attempt on the same boot.
+if [ "$(getprop aera.data.reset_handled)" = 1 ]; then
+    setprop aera.data.formatted 1
+    setprop crypto.ready 1
+    exit 0
+fi
 /system/bin/sh /system/bin/aera-factory-reset.sh take
 _take=$?
 case $_take in

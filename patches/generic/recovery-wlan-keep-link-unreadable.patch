@@ -1,0 +1,67 @@
+--- a/wlan.cpp
++++ b/wlan.cpp
+@@ -800,10 +800,40 @@
+     // moment the WLAN goes down underneath it. Ask the supplicant first, and keep
+     // the live link when it is already on the network that was asked for.
+     std::string current;
+-    if (SuppCmd("STATUS", current) &&
+-        current.find("wpa_state=COMPLETED") != std::string::npos &&
++    bool status_read = SuppCmd("STATUS", current);
++    for (int attempt = 0; !status_read && attempt < 2; ++attempt) {
++        // A supplicant that is still coming up answers nothing, and that is the
++        // normal state a moment after it is started.
++        usleep(400 * 1000);
++        status_read = SuppCmd("STATUS", current);
++    }
++    if (!status_read) {
++        // The control interface says nothing about the link that carries traffic,
++        // and the reconnect below flushes the address and the route it runs on. The
++        // interface reports its own carrier, so use that instead: with carrier the
++        // link is up and there is nothing to remake, without it there is nothing to
++        // lose by reconfiguring.
++        std::string operstate;
++        std::ifstream state_file("/sys/class/net/" + GetIface() + "/operstate");
++        std::getline(state_file, operstate);
++        if (operstate == "up") {
++            gui_print("WLAN: supplicant did not answer STATUS, but %s is up; keeping the link\n",
++                      GetIface().c_str());
++            DataManager::SetValue("wlan_connect_text", "Connected");
++            DataManager::SetValue("wlan_connect_done", 1);
++            DataManager::SetValue("tw_wlan_connected", 1);
++            return true;
++        }
++        gui_print("WLAN: supplicant did not answer STATUS and %s is not up; reconnecting\n",
++                  GetIface().c_str());
++    }
++
++    if (status_read && current.find("wpa_state=COMPLETED") != std::string::npos &&
+         ("\n" + current).find("\nssid=" + ssid) != std::string::npos) {
+         gui_print("WLAN: already connected to %s\n", ssid.c_str());
++        DataManager::SetValue("wlan_connect_text", "Connected");
++        DataManager::SetValue("wlan_connect_done", 1);
++        DataManager::SetValue("tw_wlan_connected", 1);
+         return true;
+     }
+ 
+@@ -2174,6 +2204,21 @@
+         return WaitForSupplicantReady(WLAN_SUPP_READY_TIMEOUT_MS);
+     }
+ 
++    // The init block drives the chip out of reset and asks the firmware to cold
++    // boot. Firing that at a radio that is already up restarts cnss-daemon under
++    // the live link, which is what dropped Wi-Fi seconds into an install from the
++    // network share, so it is only asked for while there is no interface.
++    if (FileExists("/sys/class/net/" + GetIface())) {
++        LOGINFO("WLAN: %s is already here; starting the supplicant without a bring-up\n",
++                GetIface().c_str());
++        property_set("ctl.start", WLAN_SUPP_SERVICE);
++        if (!WaitForProperty(WLAN_SUPP_SVC_PROP, "running", 20000)) {
++            LOGERR("WLAN: init service %s did not start\n", WLAN_SUPP_SERVICE);
++            return false;
++        }
++        return WaitForSupplicantReady(WLAN_SUPP_READY_TIMEOUT_MS);
++    }
++
+     LOGINFO("WLAN: triggering supplicant bring-up (%s)\n", WLAN_SUPP_PREP_PROP);
+     /* The init block resets this to 0 when it finishes, so a plain set to 1 is a
+      * 0->1 (or ""->1) transition every time and re-fires the bring-up. The block

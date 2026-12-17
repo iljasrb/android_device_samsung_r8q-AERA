@@ -621,6 +621,40 @@ patch_repo "$recovery_mod" \
     "$root_dir/patches/generic/recovery-cli-part-paths.patch" \
     aera_rpc/aera_engine.cpp 'PartitionPaths'
 
+# A wipe that used to work stopped happening: probing the dm-default-key map
+# from inside the process that owns it can never see it released, so the reset
+# that releases and erases was never called. Let Format_Data() run the reset.
+patch_repo "$recovery_mod" \
+    "$root_dir/patches/generic/recovery-format-data-run-the-reset.patch" \
+    aeraui/platform/aera_backend.cpp 'Format_Data() runs the reset script, which is the release path'
+
+# A recorded reset has to run before anything is mounted or mapped: the crypto
+# chain mounts /metadata and the partition setup mounts userdata, and either one
+# makes the reset's discard and mkfs fail with the partition still held.
+patch_repo "$recovery_mod" \
+    "$root_dir/patches/generic/recovery-finish-reset-before-mounts.patch" \
+    twrp.cpp 'Finishing the recorded factory reset'
+
+# An unreadable supplicant says nothing about the link, and the reconnect that
+# followed it flushed wlan0's address, which killed a package being installed
+# over the network share.
+patch_repo "$recovery_mod" \
+    "$root_dir/patches/generic/recovery-wlan-keep-link-unreadable.patch" \
+    wlan.cpp 'supplicant did not answer STATUS'
+
+# A scan takes the radio off-channel and drops the link a package is being
+# installed over. The kernel's carrier state decides, so a live link is never
+# scanned and nothing has to ask the supplicant.
+patch_repo "$recovery_mod" \
+    "$root_dir/patches/generic/aeraui-wifi-no-scan-on-live-link.patch" \
+    aera_wifi_dispatcher.cpp 'LinkUp()'
+
+# A lost share connection used to latch the mount offline for the rest of the
+# session, so one WLAN blip made every later read fail. Ask again on the next open.
+patch_repo "$recovery_mod" \
+    "$root_dir/patches/generic/recovery-nas-revive-connection.patch" \
+    nas/native/filesystem.c 'NAS connection re-established'
+
 # The installer zip's debug vars dump would otherwise list the builder's
 # absolute tree path.
 patch_repo "$vendor_recovery" "$root_dir/patches/generic/recovery-build-vars-redact.patch" \
