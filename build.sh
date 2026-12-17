@@ -178,7 +178,35 @@ install_tree() {
 }
 
 # Apply a patch once. The marker check covers patches that are already applied
-# and whose context has since been moved by a later patch in the same file.
+# and whose context has since been moved by a later patch in the same file. A
+# marker is only as good as the text it quotes, so the patch's own digest is kept
+# beside it: an edited patch whose marker still matches the old code is refused
+# instead of being reported "already applied" while the tree keeps the old logic.
+patch_state_dir() {
+    printf '%s/.patch-state' "$1"
+}
+
+patch_hash_seen() {
+    local repo="$1" name="$2"
+    local stored
+    stored="$(patch_state_dir "$repo")/$name.sha256"
+    [[ -f "$stored" ]] && printf '%s' "$stored"
+}
+
+patch_hash_ok() {
+    # true when the patch on disk is the revision that was applied
+    local repo="$1" patch="$2" name="$3" stored
+    stored="$(patch_hash_seen "$repo" "$name")" || return 1
+    [[ -n "$stored" ]] || return 1
+    [[ "$(sha256sum "$patch" | cut -d' ' -f1)" == "$(cut -d' ' -f1 <"$stored")" ]]
+}
+
+patch_hash_record() {
+    local repo="$1" patch="$2" name="$3"
+    mkdir -p "$(patch_state_dir "$repo")" || return 0
+    sha256sum "$patch" | cut -d' ' -f1 >"$(patch_state_dir "$repo")/$name.sha256" || true
+}
+
 patch_repo() {
     local repo="$1"
     local patch="$2"
@@ -189,10 +217,21 @@ patch_repo() {
 
     if [[ -n "$marker_file" ]] &&
         grep -qF -- "$marker" "$repo/$marker_file" 2>/dev/null; then
+        if patch_hash_seen "$repo" "$name" >/dev/null && ! patch_hash_ok "$repo" "$patch" "$name"; then
+            printf 'ERROR: %s changed since it was applied to %s\n' "$name" "$repo" >&2
+            printf '       run with --reset-patches so the new revision is what lands\n' >&2
+            exit 1
+        fi
         printf '  %-48s already applied\n' "$name"
         return 0
     fi
     if git -C "$repo" apply --reverse --check "$patch" >/dev/null 2>&1; then
+        if patch_hash_seen "$repo" "$name" >/dev/null && ! patch_hash_ok "$repo" "$patch" "$name"; then
+            printf 'ERROR: %s changed since it was applied to %s\n' "$name" "$repo" >&2
+            printf '       run with --reset-patches so the new revision is what lands\n' >&2
+            exit 1
+        fi
+        patch_hash_record "$repo" "$patch" "$name"
         printf '  %-48s already applied\n' "$name"
         return 0
     fi
@@ -202,6 +241,7 @@ patch_repo() {
         exit 1
     fi
     git -C "$repo" apply "$patch"
+    patch_hash_record "$repo" "$patch" "$name"
     printf '  %-48s applied\n' "$name"
 }
 
@@ -216,7 +256,9 @@ if command -v python3 >/dev/null 2>&1; then
     python3 "$root_dir/scripts/fix-sdcard-dtb.py" \
         "$dest_tree/prebuilt/dtb" "$dest_tree/prebuilt/dtbo.img"
 else
-    printf 'python3 not found; microSD detect-line fix not applied\n' >&2
+    printf 'python3 is required: microSD detect-line fix not applied\n' >&2
+    printf 'install python3 and run the build again\n' >&2
+    exit 1
 fi
 
 # The MDFPP gatekeeper module takes its HIDL instance name from HMI.name, which
@@ -227,7 +269,9 @@ if command -v python3 >/dev/null 2>&1; then
     python3 "$root_dir/scripts/patch-gatekeeper-name.py" \
         "$dest_tree/recovery/root/vendor/lib64/hw/gatekeeper.mdfpp.so"
 else
-    printf 'python3 not found; gatekeeper HMI.name patch not applied\n' >&2
+    printf 'python3 is required: gatekeeper HMI.name patch not applied\n' >&2
+    printf 'install python3 and run the build again\n' >&2
+    exit 1
 fi
 
 # AERA's plugin store, updater and font downloader call `busybox wget`; the AERA
@@ -239,7 +283,10 @@ busybox="$aera_dir/vendor/recovery/prebuilt/arm64/busybox"
     exit 1
 }
 busybox_dest="$dest_tree/recovery/root/system/bin/busybox"
-if ! cmp -s "$busybox" "$busybox_dest"; then
+# Content alone is not enough: an interrupted install can leave the right bytes
+# with the wrong mode, and the exec check below would then fail every later build.
+if ! cmp -s "$busybox" "$busybox_dest" ||
+    [[ "$(stat -c %a "$busybox_dest" 2>/dev/null)" != 755 ]]; then
     install -D -m 0755 "$busybox" "$busybox_dest"
 fi
 
@@ -461,7 +508,7 @@ patch_repo "$recovery_mod" \
 # definition wins.
 patch_repo "$recovery_mod" \
     "$root_dir/patches/generic/recovery-vendor-flash-recovery-guard.patch" \
-    twrp-functions.cpp 'AERA vendor flash_recovery: masked service'
+    twrp-functions.cpp 'AERA vendor flash_recovery: check (dont=%d advanced=%d)'
 
 # Recovery pins /vendor for the boot once its libraries are mapped; the zip
 # installer refuses to run until /vendor is unmounted. Release it before install.
@@ -478,7 +525,7 @@ patch_repo "$recovery_mod" \
 # make_f2fs leaves userdata checkpoint-disabled, so every write made in a
 # recovery session was rolled back on the next boot (settings, backups).
 patch_repo "$recovery_mod" "$root_dir/patches/generic/recovery-userdata-checkpoint.patch" \
-    partition.cpp 'checkpoint=enable'
+    partition.cpp 'HEAL_STATUS'
 patch_repo "$recovery_mod" "$root_dir/patches/generic/recovery-locked-userdata-remount.patch" \
     partition.cpp 'A remount must reuse that mapper'
 
@@ -524,7 +571,7 @@ patch_repo "$recovery_mod" \
 # Format Data needs the crypto consumers stopped before mkfs.f2fs.
 patch_repo "$recovery_mod" \
     "$root_dir/patches/generic/recovery-format-data-unmount.patch" \
-    aeraui/platform/aera_backend.cpp 'keystore2 -> /data/misc/keystore'
+    aeraui/platform/aera_backend.cpp 'AERA format: the format is deferred to the restart'
 
 # Vendor data is regenerated by Android; excluding it from data backups avoids
 # the fscrypt-policy restore failure after format-data.
@@ -588,6 +635,45 @@ for required in \
         exit 1
     }
 done
+# Existence is not enough: a tool packaged without its exec bit is a tool that is
+# not there for a shell, and an interrupted build leaves the previous copy of a
+# script in place while the image looks fine. Both are checked here.
+for exe in \
+    system/bin/aera-factory-reset.sh \
+    system/bin/prepdecrypt.sh \
+    system/bin/heal-wlan-state.sh \
+    system/bin/wlan-start.sh \
+    system/bin/boot-adsp.sh \
+    system/bin/make_f2fs \
+    system/bin/busybox \
+    system/bin/resetprop sbin/resetprop \
+    sbin/dmsetup; do
+    # A pair in one word means either location is accepted: the scripts look for
+    # resetprop in both places, so a ramdisk that ships one of them is fine.
+    found=0
+    for path in $exe; do
+        [[ -x "$ramdisk/$path" ]] && found=1
+    done
+    [[ "$found" = 1 ]] || {
+        printf 'Not executable in the assembled recovery root: %s\n' "$exe" >&2
+        exit 1
+    }
+done
+for script in aera-factory-reset.sh prepdecrypt.sh heal-wlan-state.sh wlan-start.sh boot-adsp.sh; do
+    cmp -s "$root_dir/recovery/root/system/bin/$script" \
+        "$ramdisk/system/bin/$script" || {
+        printf 'The assembled recovery root carries a different %s\n' "$script" >&2
+        exit 1
+    }
+done
+# The rc is rewritten by the tree as well, and a stale copy of it would drop the
+# wipe-failure notice while every other check still passed.
+cmp -s "$root_dir/recovery/root/init.recovery.qcom.rc" \
+    "$ramdisk/init.recovery.qcom.rc" || {
+    printf 'The assembled recovery root carries a different init.recovery.qcom.rc\n' >&2
+    exit 1
+}
+
 grep -q '^service clock-sync ' "$product_dir/recovery/root/init.recovery.qcom.rc" || {
     printf 'clock-sync service is missing from %s\n' \
         "$product_dir/recovery/root/init.recovery.qcom.rc" >&2
@@ -598,11 +684,15 @@ grep -q '^service clock-sync ' "$product_dir/recovery/root/init.recovery.qcom.rc
 if command -v python3 >/dev/null 2>&1; then
     python3 "$root_dir/scripts/check-gpu-closure.py" --wlan "$ramdisk"
 else
-    printf 'python3 not found; GPU and WLAN closures not checked\n' >&2
+    printf 'python3 is required: GPU and WLAN closures not checked\n' >&2
+    printf 'install python3 and run the build again\n' >&2
+    exit 1
 fi
 
-image=$(ls -t "$product_dir"/AERA-*.img 2>/dev/null | head -1)
-zip=$(ls -t "$product_dir"/AERA-*.zip 2>/dev/null | head -1)
+# `|| true`: under `set -eo pipefail` a SIGPIPE from head would end the run before
+# the messages below, after a build that actually succeeded.
+image=$(ls -t "$product_dir"/AERA-*.img 2>/dev/null | head -1 || true)
+zip=$(ls -t "$product_dir"/AERA-*.zip 2>/dev/null | head -1 || true)
 [[ -n "$image" ]] || {
     printf 'No AERA image produced in %s\n' "$product_dir" >&2
     exit 1
