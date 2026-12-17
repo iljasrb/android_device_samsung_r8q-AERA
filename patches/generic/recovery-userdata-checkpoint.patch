@@ -10,7 +10,7 @@ index 8f4feef..b2288b7 100644
  #include <unistd.h>
  #include <dirent.h>
  #include <fcntl.h>
-@@ -1639,8 +1640,108 @@ bool TWPartition::Is_File_System_Writable(void) {
+@@ -1639,8 +1640,127 @@ bool TWPartition::Is_File_System_Writable(void) {
  	return (access(test_path.c_str(), W_OK) == 0);
  }
  
@@ -37,7 +37,11 @@ index 8f4feef..b2288b7 100644
 +// overlay is over them.
 +static void Heal_Wlan_Data_State() {
 +	static bool healed = false;
-+	if (healed) return;
++	// Bounded, not capped by outcome: a pending answer still gets its retries on
++	// later mounts, but a repair that keeps failing must not re-run on every mount
++	// for the rest of the session.
++	static int runs = 0;
++	if (healed || runs >= 3) return;
 +	// Mount() is called for /data long before userdata is decrypted, and the
 +	// repair has nothing to do then. Only mark it done once a real /data is
 +	// actually mounted, otherwise the first call at boot consumes the one
@@ -55,16 +59,31 @@ index 8f4feef..b2288b7 100644
 +	// so /data/vendor/wifi is not there yet and the repair would find nothing while
 +	// spending the one attempt. Wait for the key: the decrypt path sets this.
 +	if (DataManager::GetIntValue(TW_IS_DECRYPTED) != 1) return;
-+	// The script answers 3 when it could not see the real tree yet (userdata still
-+	// encrypted, or the ROM has not written /data/vendor/wifi). Keep the attempt
-+	// open then: a later mount is exactly when the repair can do its work.
-+	// Exec_Cmd returns pclose()'s wait status, not the exit code, so decode it.
-+	const int repair = TWFunc::Exec_Cmd("/system/bin/sh /system/bin/heal-wlan-state.sh");
-+	const int repair_code = (repair == -1) ? -1 : WEXITSTATUS(repair);
-+	if (repair_code == 3)
++	// The script answers "pending" when it could not see the real tree yet
++	// (userdata still encrypted, or the ROM has not written /data/vendor/wifi).
++	// Keep the attempt open then: a later mount is when the repair can do its work.
++	// Exec_Cmd() answers whether the shell ran, never the script's exit code, so
++	// the script leaves its answer in a file: ok, pending (nothing visible yet) or
++	// failed. The file from an earlier run is removed first, so a run that writes
++	// nothing counts as unproven instead of reading a stale answer.
++	// A per-call answer file: wlan-start.sh runs the same script, so one shared
++	// path would let its answer be read here as the answer to this call.
++	const string heal_status =
++		"/tmp/heal-wlan." + std::to_string((long)getpid()) + ".status";
++	unlink(heal_status.c_str());
++	setenv("HEAL_STATUS", heal_status.c_str(), 1);
++	++runs;
++	// Silent: the answer is the status file below, and the "pending" answer is the
++	// normal one on a freshly installed ROM. Left visible, it raises a "process
++	// ended with ERROR: 3" dialog on a healthy mount.
++	TWFunc::Exec_Cmd("/system/bin/sh /system/bin/heal-wlan-state.sh", false);
++	string answer;
++	if (TWFunc::Path_Exists(heal_status) && TWFunc::read_file(heal_status, answer) != 0)
++		answer.clear();
++	if (answer == "pending")
 +		LOGINFO("The Wi-Fi state repair will run again on the next userdata mount\n");
-+	else if (repair_code != 0)
-+		LOGINFO("The Wi-Fi state repair reported a problem; see /tmp/heal-wlan.log\n");
++	else if (answer != "ok")
++		LOGERR("The Wi-Fi state repair reported a problem; see /tmp/heal-wlan.log\n");
 +	else
 +		healed = true;
 +}
@@ -119,7 +138,7 @@ index 8f4feef..b2288b7 100644
  	int exfat_mounted = 0;
  	unsigned int flags = Mount_Flags;
  	string mount_fs = "";
-@@ -1806,6 +1907,9 @@ exit:
+@@ -1806,6 +1926,9 @@ exit:
  		if (!Bind_Mount(false))
  			return false;
  	}

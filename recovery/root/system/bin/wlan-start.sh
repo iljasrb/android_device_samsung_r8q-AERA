@@ -45,6 +45,14 @@ log() {
 }
 # Whole seconds since boot, from the same file log() timestamps with. The cnss
 # gate uses it for a single monotonic deadline instead of a counter per step.
+# The ids the phone's own init uses. Names are resolved when they are there, and the
+# Android AIDs stand in when the ramdisk has no passwd to resolve them from: a chown
+# that cannot look a name up fails, and the WLAN state is built inside that chain.
+wifi_uid="$(id -u wifi 2>/dev/null)"; [ -n "$wifi_uid" ] || wifi_uid=1010
+wifi_gid="$(id -g wifi 2>/dev/null)"; [ -n "$wifi_gid" ] || wifi_gid=1010
+system_uid="$(id -u system 2>/dev/null)"; [ -n "$system_uid" ] || system_uid=1000
+system_gid="$(id -g system 2>/dev/null)"; [ -n "$system_gid" ] || system_gid=1000
+
 uptime_s() {
     up="$(cut -d' ' -f1 /proc/uptime)"
     echo "${up%%.*}"
@@ -74,8 +82,10 @@ start_audio_stack() {
     # /vendor/bin. That is only ever the recovery's own ramdisk. If an installer
     # left Android's real vendor partition mounted at /vendor, the mount and the
     # binaries would write into the phone's vendor partition, so refuse instead.
+    # An unreadable type is not evidence of a foreign vendor: the mount check below
+    # is the honest test for that, and guessing here would cost the audio stack.
     case "$(stat -f -c %T /vendor 2>/dev/null)" in
-        rootfs|tmpfs) ;;
+        ''|rootfs|tmpfs) ;;
         *)
             log "audio skipped: the ROM's vendor is in the way at /vendor"
             return 0
@@ -95,17 +105,38 @@ start_audio_stack() {
     grep -q ' /vendor/dsp ' /proc/mounts ||
         mount -o ro,nosuid,nodev,barrier=1 /dev/block/bootdevice/by-name/dsp \
             /vendor/dsp 2>>"$LOG"
-    log "dsp mounted: $(ls /vendor/dsp/adsp 2>/dev/null | wc -l) adsp modules"
+    # The mount decides whether the ADSP can find its AVS libraries at all. The
+    # old line counted the modules in an empty directory and printed "0 adsp
+    # modules" as if that were a result, so say what really happened.
+    if ! grep -q ' /vendor/dsp ' /proc/mounts; then
+        log "audio: the dsp partition did not mount; the ADSP has no AVS libraries"
+    else
+        log "audio: dsp mounted with $(ls /vendor/dsp/adsp 2>/dev/null | wc -l) adsp modules"
+    fi
 
     # The audio PDR (avs/audio) is mapped by the Qualcomm protection-domain
     #     services. The phone's own init starts them from init.recovery.modem.rc,
     #     which recovery does not import. Start them after the WLAN bring-up so
     #     their QMI/QRTR use cannot race the cnss-daemon, then boot the ADSP once
     #     the PDR services are up.
+    [ -e /sys/kernel/boot_adsp/boot ] ||
+        log "audio: no adsp boot node; the ADSP cannot be brought out of reset"
     setprop ctl.start pd-mapper
     setprop ctl.start pm-service
     setprop ctl.start boot-adsp
-    log "audio services started"
+    # ctl.start is asynchronous, so read the states after init has had a moment:
+    # sampled too early, a healthy bring-up is logged as a failure. Two seconds is
+    # a bound on the wait, not a delay.
+    _i=0
+    while [ "$_i" -lt 20 ] &&
+          { [ "$(getprop init.svc.pd-mapper)" != running ] ||
+            [ "$(getprop init.svc.pm-service)" != running ]; }; do
+        sleep 0.1
+        _i=$((_i + 1))
+    done
+    # What init reports, not what was asked for: a service that fails to start is
+    # the difference between a silent ADSP and a working one.
+    log "audio: pd-mapper=$(getprop init.svc.pd-mapper) pm-service=$(getprop init.svc.pm-service) boot-adsp=$(getprop init.svc.boot-adsp)"
 }
 
 WLAN=/system/etc/aera-wlan
@@ -147,8 +178,8 @@ heal_real_data
 # /data inside its own namespace before opening any vendor state.
 if ! (
     mkdir -p "$WIFI_STATE/sockets" "$WIFI_STATE/wpa/sockets" "$CONN_STATE" &&
-    chown system:system "$WIFI_STATE/sockets" "$WIFI_STATE/wpa/sockets" &&
-    chown wifi:wifi "$CONN_STATE" &&
+    chown "$system_uid:$system_gid" "$WIFI_STATE/sockets" "$WIFI_STATE/wpa/sockets" &&
+    chown "$wifi_uid:$wifi_gid" "$CONN_STATE" &&
     chmod 0755 "$WLAN_STATE" "$WLAN_STATE/vendor" "$WIFI_STATE" "$WIFI_STATE/wpa" &&
     chmod 0770 "$WIFI_STATE/sockets" &&
     chmod 0777 "$WIFI_STATE/wpa/sockets" &&
@@ -169,8 +200,11 @@ if ! grep -q " $APNHLOS " /proc/mounts &&
    ! mount -t vfat -o ro /dev/block/bootdevice/by-name/apnhlos "$APNHLOS" 2>>"$LOG"; then
     log "APNHLOS unavailable; IPA firmware may be missing"
 fi
-umount "$FW" 2>/dev/null
-log "fw unmounted"
+if umount "$FW" 2>/dev/null; then
+    log "fw unmounted"
+else
+    log "no firmware mount was there to release"
+fi
 mkdir -p "$FW"
 if ! mount -t tmpfs tmpfs "$FW" 2>>"$LOG"; then
     log "cannot mount the firmware overlay"
@@ -186,6 +220,7 @@ ln -sfn "$WLAN/firmware/qca6390" "$FW/image/qca6390"
 # The CS35L41 speaker/earpiece amps load their protection DSP firmware and
 # calibration from the same image folder.
 for f in "$WLAN"/firmware/cs35l40-*; do
+    [ -e "$f" ] || continue
     ln -sfn "$f" "$FW/image/${f##*/}"
 done
 # pd-mapper runs as the system uid and reads the protection-domain JSON from
@@ -201,7 +236,11 @@ for f in "$APNHLOS"/image/*.jsn; do
     cp "$f" "$FW/image/${f##*/}"
     chmod 0644 "$FW/image/${f##*/}"
 done
-log "symlinks done"
+if [ -e "$FW/image/qca6390" ]; then
+    log "symlinks done"
+else
+    log "the qca6390 firmware link does not resolve; the driver has no firmware"
+fi
 log "pd-mapper json: $(ls "$FW/image"/*.jsn 2>/dev/null | wc -l) files"
 log "firmware: apnhlos=$(grep -c " $APNHLOS " /proc/mounts) qca6390=$(readlink "$FW/image/qca6390")"
 
@@ -244,17 +283,22 @@ log "configs written"
 # supplicant once wlan0 appears.
 mkdir -p /tmp/recovery/sockets
 chmod 0755 /tmp/recovery
-chown wifi:wifi /tmp/recovery/sockets
+chown "$wifi_uid:$wifi_gid" /tmp/recovery/sockets
 chmod 0777 /tmp/recovery/sockets
 setprop ctl.start wpa_supplicant
 log "supplicant wrapper started"
 
 # Program the IPA's SMMU view before loading the WLAN host driver.
-[ -e /dev/ipa ] && echo 1 > /dev/ipa 2>>"$LOG"
-log "ipa ready"
+if [ ! -e /dev/ipa ]; then
+    log "no /dev/ipa node; the IPA cannot be told the SMMU view"
+elif echo 1 > /dev/ipa 2>>"$LOG"; then
+    log "ipa ready"
+else
+    log "cannot write /dev/ipa; the host driver may refuse to probe"
+fi
 
 # The MAC node belongs to the wifi user that runs macloader.
-[ -e /sys/wifi/mac_addr ] && chown wifi:wifi /sys/wifi/mac_addr &&
+[ -e /sys/wifi/mac_addr ] && chown "$wifi_uid:$wifi_gid" /sys/wifi/mac_addr &&
     chmod 0660 /sys/wifi/mac_addr
 
 # Give QRTR and CNSS a single deadline. Stop any previous CNSS process before

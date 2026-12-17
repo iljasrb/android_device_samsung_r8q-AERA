@@ -35,6 +35,19 @@ log() {
     echo "heal-wlan: $*" > /dev/kmsg 2>/dev/null
 }
 
+# The caller runs this through a helper that reports only whether the shell ran,
+# never the exit code, so the answer is also written where it can be read: ok,
+# pending (nothing to repair is visible yet) or failed. Both are kept, because
+# the exit code is still what a shell caller sees.
+STATUS=${HEAL_STATUS:-/tmp/heal-wlan.status}
+# Cleared first: a run that is killed before it reaches answer() must not leave the
+# previous run's verdict standing for a repair that never happened.
+: > "$STATUS" 2>/dev/null
+answer() {
+    printf '%s\n' "$2" > "$STATUS" 2>/dev/null
+    exit "$1"
+}
+
 repaired=0
 deleted=0
 skipped=0
@@ -46,7 +59,7 @@ if [ ! -d /data/vendor ]; then
     # 3 = "not visible yet": the caller must keep the attempt open. Answering 0
     # here would look like a finished repair on a userdata that has no such tree.
     log "/data/vendor is not reachable; leaving the repair for the next mount"
-    exit 3
+    answer 3 pending
 fi
 
 # The owners the phone's own init gives these entries, resolved once to numbers so
@@ -75,6 +88,13 @@ fix_entry() {
     heal_gid="$(stat -c %g "$1" 2>/dev/null)"
     heal_mode="$(stat -c %a "$1" 2>/dev/null)"
     heal_changed=0
+    # An unreadable ownership is not a wrong one: comparing it as a mismatch would
+    # chown blind and count the result as a repair.
+    if [ -z "$heal_uid" ] || [ -z "$heal_gid" ]; then
+        log "cannot read the ownership of $1"
+        failed=$((failed + 1))
+        return 0
+    fi
     if [ "$heal_uid" != "$2" ] || [ "$heal_gid" != "$3" ]; then
         if chown "$2:$3" "$1" 2>>"$LOG"; then
             heal_changed=1
@@ -151,7 +171,11 @@ if [ "$wifi_real" = 1 ] && [ -d /data/vendor/wifi ] && [ ! -L /data/vendor/wifi 
         # (a pipeline would run in its own subshell).
         HEAL_LIST=/tmp/heal-wlan.list.$$
         : > "$HEAL_LIST" 2>>"$LOG"
-        find /data/vendor/wifi/hostapd 2>>"$LOG" >> "$HEAL_LIST"
+        find /data/vendor/wifi/hostapd 2>>"$LOG" >> "$HEAL_LIST" ||
+            {
+                log "cannot list /data/vendor/wifi/hostapd"
+                failed=$((failed + 1))
+            }
         while IFS= read -r entry; do
             if [ -d "$entry" ]; then
                 # Android's init gives every hostapd directory 0770 wifi:wifi.
@@ -185,15 +209,16 @@ if [ "$failed" -gt 0 ]; then
     log "entries repaired=$repaired deleted=$deleted skipped=$skipped failed=$failed"
     # The summary carries the detail; the status only says whether every repair
     # went through, so the caller's log line means something.
-    exit 1
+    answer 1 failed
 fi
 
 # Nothing was visible: the caller must keep the attempt open. A mounted but still
 # encrypted userdata, or a ROM that has not written /data/vendor/wifi yet, lands
 # here, and consuming the one attempt would leave the damage in place.
-if [ "$wifi_real" = 1 ] && [ ! -d /data/vendor/wifi ]; then
+if [ "$wifi_real" = 1 ] &&
+   { [ ! -d /data/vendor/wifi ] || [ -L /data/vendor/wifi ]; }; then
     log "no reachable /data/vendor/wifi yet; leaving the repair for the next mount"
-    exit 3
+    answer 3 pending
 fi
 log "entries repaired=$repaired deleted=$deleted skipped=$skipped"
-exit 0
+answer 0 ok
