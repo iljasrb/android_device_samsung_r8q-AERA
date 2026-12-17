@@ -2,14 +2,16 @@ diff --git a/aera_core.cpp b/aera_core.cpp
 index f00b119..0f12f93 100644
 --- a/aera_core.cpp
 +++ b/aera_core.cpp
-@@ -1108,6 +1108,10 @@ void Fox_Post_Zip_Install(const int result)
+@@ -1108,6 +1108,12 @@ void Fox_Post_Zip_Install(const int result)
  	#endif
  	//---- Virtual A/B compensations ---- //
           PartitionManager.Update_System_Details();
-+	// Re-check the freshly installed ROM's vendor. If it still carries a
-+	// flash_recovery service (AOSPA does, on read-only erofs), guard the boot
-+	// image before the user can reboot into the ROM.
-+	TWFunc::Disable_Stock_Recovery_Replace();
++	// Re-check the freshly installed ROM's vendor before the user can reboot into
++	// it, and clear the property that lets its vendor init restore its own
++	// recovery. Called directly: Disable_Stock_Recovery_Replace() returns at once
++	// on a vanilla build, which is the build this device ships, and a ROM zip that
++	// reboots the phone itself never reaches the reboot hook.
++	TWFunc::Disable_Vendor_Flash_Recovery_Service();
  	// Run any custom script after completion of all ROM flashing processes
  	TWFunc::RunFoxScript("/system/bin/post_rom_flash_completion.sh", "");
  
@@ -59,13 +61,13 @@ index 6f2e60f..9581a90 100755
      // AVB20
      Patch_AVB20(true);
      usleep(4096);
-@@ -2381,6 +2387,228 @@ void TWFunc::Disable_Stock_Recovery_Replace(void)
+@@ -2381,6 +2387,256 @@ void TWFunc::Disable_Stock_Recovery_Replace(void)
           Disable_Stock_Recovery_Replace_Func();           
           PartitionManager.UnMount_By_Path(PartitionManager.Get_Android_Root_Path(), false);
       }
-+  // The Android root mount can fail on a ROM whose system is not mapped yet.
-+  // Mask the vendor flash_recovery service directly; the reboot hook also
-+  // retries this and falls back to the boot cmdline guard if needed.
++  // The Android root mount can fail on a ROM whose system is not mapped yet, so
++  // the vendor side is handled directly as well; it is the half that runs on
++  // every build and clears persist.vendor.recovery_update.
 +  Disable_Vendor_Flash_Recovery_Service();
 +}
 +
@@ -75,17 +77,45 @@ index 6f2e60f..9581a90 100755
 +// overwrite without touching the boot image or the read-only erofs vendor.
 +bool TWFunc::Disable_Vendor_Flash_Recovery_Service(void)
 +{
-+  LOGINFO("AERA vendor flash_recovery: check (dont=%d advanced=%d force=%d)\n",
++  LOGINFO("AERA vendor flash_recovery: check (dont=%d advanced=%d)\n",
 +          DataManager::GetIntValue(AERA_DONT_REPLACE_STOCK),
-+          DataManager::GetIntValue(AERA_ADVANCED_STOCK_REPLACE),
-+          Aera_Force_Deactivate_Process);
++          DataManager::GetIntValue(AERA_ADVANCED_STOCK_REPLACE));
 +  if (DataManager::GetIntValue(AERA_DONT_REPLACE_STOCK) == 1)
 +    return false;
-+  // Same gate as Disable_Stock_Recovery_Replace_Func(): the check is on by
-+  // default for non-vanilla builds and can be switched off in the settings.
-+  if ((DataManager::GetIntValue(AERA_ADVANCED_STOCK_REPLACE) != 1) &&
-+      (Aera_Force_Deactivate_Process != 1))
-+    return false;
++  // Samsung and Lineage vendor init replay /vendor/etc/recovery.img over the
++  // recovery partition while this persistent property is true, so clearing it is
++  // what stops a ROM from taking the recovery back on its first boot. It is a
++  // property write and cannot damage a partition, so it is always done -- this is
++  // the protection that was missing: the old code cleared it only from
++  // Fox_Post_Zip_Install, which the app's install and sideload jobs never reach.
++  const char *resetprop = Path_Exists(Aera_ResetProp_Bin) ? Aera_ResetProp_Bin.c_str()
++      : (Path_Exists("/sbin/resetprop") ? "/sbin/resetprop" : nullptr);
++  if (resetprop != nullptr)
++    {
++      // resetprop speaks for itself: report when it fails instead of assuming the
++      // property is gone, because this is the only protection that is always on.
++      const int deleted = TWFunc::Exec_Cmd(std::string(resetprop) +
++          " -p --delete persist.vendor.recovery_update");
++      LOGINFO("AERA vendor flash_recovery: %s persist.vendor.recovery_update\n",
++              deleted == 0 ? "cleared" : "could NOT clear");
++    }
++  else
++    LOGINFO("AERA vendor flash_recovery: no resetprop in this ramdisk; "
++            "persist.vendor.recovery_update was not cleared\n");
++
++  // The init override below writes into the ROM's /system, and on most ROMs those
++  // blocks are covered by verified boot: a boot loop is a worse outcome than a
++  // ROM restoring its own recovery, so it stays behind the advanced switch that
++  // non-vanilla builds enable by default.
++  // Only the advanced switch may authorise this. Aera_Force_Deactivate_Process
++  // comes from a persisted property and would let a stale setting write into the
++  // ROM's /system on a vanilla build, which is the one thing this gate is for.
++  if (DataManager::GetIntValue(AERA_ADVANCED_STOCK_REPLACE) != 1)
++    {
++      LOGINFO("AERA vendor flash_recovery: the system init override is off in this "
++              "build; only persist.vendor.recovery_update was cleared\n");
++      return false;
++    }
 +
 +  // Writing the override into /system changes blocks that verified boot
 +  // covers, so only do it when the ROM really has the service that reflashes
@@ -218,7 +248,7 @@ index 6f2e60f..9581a90 100755
 +  // after reading the stanza back: a comment mentioning the service name, or a
 +  // half-written file, must not make the reboot hook believe the ROM is guarded.
 +  const std::string file =
-+      init_dir + "/zz_aera_disable_vendor_flash_recovery.rc";
++      init_dir + "/00_aera_disable_vendor_flash_recovery.rc";
 +  // The whole file is ours, so compare it byte for byte, newlines included: a
 +  // comment that happens to mention the service name, or a file left half
 +  // written, must not count. TWFunc::read_file() joins the lines without their
