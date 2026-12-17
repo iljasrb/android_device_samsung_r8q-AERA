@@ -431,11 +431,11 @@ patch_repo "$recovery_mod" \
     "$root_dir/patches/generic/aeraui-fastboot-transition-wake.patch" \
     aeraui/core/runner.cpp 'A CLI mode transition requested'
 
-# The in-recovery updater must read the same catalog that scripts/publish.sh
-# writes to the r8q mirror.
+# The in-recovery updater must read the catalog that scripts/publish.sh keeps
+# in updates/, next to the GitHub release it points at.
 patch_repo "$recovery_mod" \
-    "$root_dir/patches/generic/aeraui-update-catalog-mirror.patch" \
-    aeraui/features/update/update_manager.cpp 'rom.flac.moe/r8q/recovery/aera/catalog.json'
+    "$root_dir/patches/generic/aeraui-update-catalog-github.patch" \
+    aeraui/features/update/update_manager.cpp 'main/updates/catalog.json'
 
 # Sideload serves the package over FUSE. The installer used to map the whole
 # package into memory, so a block the host could not serve killed recovery with

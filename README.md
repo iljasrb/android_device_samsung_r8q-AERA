@@ -30,11 +30,19 @@ r8q is single-slot; this tree only writes the dedicated recovery partition.
 
 ## Updates
 
-The in-recovery updater reads:
+Builds are published as [GitHub releases](https://github.com/iljasrb/android_device_samsung_r8q-AERA/releases).
+The in-recovery updater reads the catalog this repository serves:
 
 ```
-https://rom.flac.moe/r8q/recovery/aera/catalog.json
+https://raw.githubusercontent.com/iljasrb/android_device_samsung_r8q-AERA/main/updates/catalog.json
+https://raw.githubusercontent.com/iljasrb/android_device_samsung_r8q-AERA/main/updates/catalog-nightly.json
 ```
+
+`scripts/publish.sh --yes` creates the release (zip, raw image, Odin tar, `SHA256SUMS.txt`),
+rewrites the catalog to the release's download url, and commits and pushes it.
+`--notes FILE` sets the changelog; without it the subjects of the commits since the
+last published tag are used. `rom.flac.moe` keeps a copy of the catalog that points
+at the same GitHub assets, so builds installed before the move keep updating.
 
 ## Credits
 
