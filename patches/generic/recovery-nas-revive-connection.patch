@@ -32,12 +32,13 @@
      if (healthy()) return -ENOTCONN;
      struct nf_file *f=calloc(1,sizeof(*f));
      if (!f) return -ENOMEM;
-@@ -321,6 +339,8 @@
+@@ -321,6 +339,9 @@
  static int nf_open(const char *p,struct fuse_file_info *f) { return open_file(p,0666,f,0); }
  static int nf_create(const char *p,mode_t mode,struct fuse_file_info *f) { return open_file(p,mode,f,1); }
  static int nf_getattr(const char *p,struct stat *st,struct fuse_file_info *info) {
-+    int revived=revive();
-+    if (revived) return revived;
++    /* No reconnect here: a directory listing is a getattr per entry, so asking a
++       dead server again for each one turns an instant failure into a crawl. The
++       reconnect belongs where a transfer starts, in open_file. */
      if (healthy()) return -ENOTCONN;
      char path[8192];int rc=nf_path(fs.config,p,path,sizeof(path));
      struct nf_file *f=info ? (void *)(uintptr_t)info->fh : NULL;

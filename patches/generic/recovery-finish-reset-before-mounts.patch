@@ -1,6 +1,6 @@
 --- a/twrp.cpp
 +++ b/twrp.cpp
-@@ -660,6 +660,31 @@
+@@ -660,6 +660,34 @@
  		startup.Get_Aera_Soft_Switch() ? "1" : "0");
  	printf("=> Linking mtab\n");
  	symlink("/proc/mounts", "/etc/mtab");
@@ -19,9 +19,12 @@
 +			"/system/bin/sh /system/bin/aera-factory-reset.sh take 2>&1", reset_output);
 +		if (!reset_output.empty())
 +			LOGINFO("AERA reset: %s\n", reset_output.c_str());
-+		// Said before any other component can try: the reset must not be attempted
-+		// twice in one boot, or a single failure spends both recorded attempts.
-+		property_set("aera.data.reset_handled", "1");
++		// The reset must not be attempted twice in one boot, or a single failure
++		// spends both recorded attempts. Exit 4 is the one answer that decided
++		// nothing ("the record could not be read"), so it is left unsaid and the
++		// service later in the boot gets its chance with /persist surely mounted.
++		if ((reset_status >> 8) != 4)
++			property_set("aera.data.reset_handled", "1");
 +		// 3 is "nothing requested". Anything else is a state of userdata that the
 +		// user has to see, so name it in the script's own numbering; the notice and
 +		// the crypto chain are decided from /persist afterwards, in one place each.
