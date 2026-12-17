@@ -69,8 +69,8 @@ channel=${build_type:-Stable}
 # can always be pointed back at the exact package it came from.
 tag="r8q-$build_time"
 status_label=$(tr '[:upper:]' '[:lower:]' <<<"$build_status")
-title="AERA $release_version $build_type${status_label:+ ($status_label)} — r8q"
 built=$(date -u -d "@$build_time" '+%Y-%m-%d')
+title="AERA $release_version $build_type${status_label:+ ($status_label)} — r8q — $built"
 
 remote=$(git -C "$root" remote get-url origin)
 slug=$(sed -E 's#^(git@github\.com:|https://github\.com/)##; s#\.git$##' <<<"$remote")
@@ -171,7 +171,7 @@ gh release create "$tag" --repo "$slug" --title "$title" --notes-file "$tmp/body
     "$out/$zip_name" "$out/$img_name" "$out/$tar_name" "$tmp/SHA256SUMS.txt"
 
 # A tag on the published commit is what the next run diffs against.
-git -C "$root" tag --force "$tag" HEAD >/dev/null
+git -C "$root" -c tag.gpgsign=false tag --force "$tag" HEAD >/dev/null
 git -C "$root" add "$catalog"
 git -C "$root" commit -q -m "r8q: publish $tag"
 git -C "$root" push origin HEAD
