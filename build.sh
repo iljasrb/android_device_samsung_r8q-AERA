@@ -376,6 +376,13 @@ patch_repo "$recovery_mod" \
     aeraui/core/gpu_renderer.cpp \
     'unsetenv("LD_PRELOAD")'
 
+# minui's DRM scanout buffers store BGRA bytes; when the Adreno driver exposes
+# GL_EXT_read_format_bgra, read frames back as BGRA and skip the full-frame CPU
+# red/blue swizzle (RGBA + SwapRedBlue remains the fallback).
+patch_repo "$recovery_mod" \
+    "$root_dir/patches/generic/aeraui-gpu-bgra-readback.patch" \
+    aeraui/core/gpu_renderer.cpp 'GPU readback format'
+
 # The installer stops the WLAN stack to release /vendor. Re-run the WLAN
 # enable/scan/saved-connect path from the install-completion path, not a timer,
 # so the radio is usable again when the install returns.

@@ -1,0 +1,100 @@
+--- a/aeraui/core/gpu_renderer.hpp
++++ b/aeraui/core/gpu_renderer.hpp
+@@ -47,6 +47,7 @@
+   int32_t logical_width_ = 0;
+   int32_t logical_height_ = 0;
+   bool driver_initialized_ = false;
++  bool read_bgra_ = false;
+   bool ready_ = false;
+ };
+ 
+--- a/aeraui/core/gpu_renderer.cpp
++++ b/aeraui/core/gpu_renderer.cpp
+@@ -223,6 +223,17 @@
+   }
+ 
+   glPixelStorei(GL_PACK_ALIGNMENT, 4);
++  // minui's DRM scanout buffers store BGRA bytes. When the driver exposes
++  // GL_EXT_read_format_bgra, read the frame back as BGRA directly and skip the
++  // full-frame CPU red/blue swizzle in Present(); otherwise keep the RGBA
++  // readback plus SwapRedBlue fallback.
++  const char* const extensions =
++      reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
++  read_bgra_ = extensions != nullptr &&
++               std::strstr(extensions, "GL_EXT_read_format_bgra") != nullptr;
++  __android_log_print(ANDROID_LOG_INFO, kLogTag, "GPU readback format: %s",
++                      read_bgra_ ? "BGRA (no CPU swizzle)"
++                                 : "RGBA + CPU swizzle");
+   ready_ = true;
+   __android_log_print(
+       ANDROID_LOG_INFO, kLogTag,
+@@ -304,12 +315,9 @@
+ 
+   const size_t row_pixels = static_cast<size_t>(width_);
+   const size_t row_bytes = row_pixels * 4U;
+-  if (static_cast<size_t>(scanout->row_bytes) == row_bytes) {
+-    glReadPixels(0, 0, width_, height_, GL_RGBA, GL_UNSIGNED_BYTE,
+-                 scanout->data);
+-    SwapRedBlue(reinterpret_cast<uint32_t*>(scanout->data),
+-                row_pixels * static_cast<size_t>(height_));
+-  } else {
++  const bool direct = static_cast<size_t>(scanout->row_bytes) == row_bytes;
++  uint8_t* destination = scanout->data;
++  if (!direct) {
+     // The KMS buffer pitch is padded; stage one frame and copy it row by row.
+     // The staging buffer has to grow with the display: a rotation or a mode
+     // change alters the pitch, and reusing the first allocation overran it.
+@@ -320,22 +328,41 @@
+       readback_size_ = readback_ != nullptr ? needed : 0;
+     }
+     if (readback_ == nullptr) return false;
+-    glReadPixels(0, 0, width_, height_, GL_RGBA, GL_UNSIGNED_BYTE, readback_);
+-    SwapRedBlue(reinterpret_cast<uint32_t*>(readback_),
++    destination = readback_;
++  }
++
++  // BGRA readback lands in minui's byte order directly, so the CPU swizzle is
++  // only needed on the RGBA fallback path.
++  glReadPixels(0, 0, width_, height_, read_bgra_ ? GL_BGRA_EXT : GL_RGBA,
++               GL_UNSIGNED_BYTE, destination);
++  GLenum readback_error = glGetError();
++  if (readback_error != GL_NO_ERROR && read_bgra_) {
++    // The driver advertised BGRA but rejected the read: fall back to RGBA plus
++    // the CPU swizzle for this and every later frame.
++    read_bgra_ = false;
++    __android_log_print(ANDROID_LOG_WARN, kLogTag,
++                        "BGRA readback rejected (%#x); using RGBA + CPU swizzle",
++                        readback_error);
++    glReadPixels(0, 0, width_, height_, GL_RGBA, GL_UNSIGNED_BYTE, destination);
++    readback_error = glGetError();
++  }
++  if (readback_error != GL_NO_ERROR) {
++    static unsigned int failures = 0;
++    if (++failures == 1 || failures % 120 == 0) {
++      __android_log_print(ANDROID_LOG_ERROR, kLogTag,
++                          "scanout readback error: %#x", readback_error);
++    }
++    return false;
++  }
++  if (!read_bgra_) {
++    SwapRedBlue(reinterpret_cast<uint32_t*>(destination),
+                 row_pixels * static_cast<size_t>(height_));
++  }
++  if (!direct) {
+     for (int32_t y = 0; y < height_; ++y) {
+       std::memcpy(scanout->data + static_cast<size_t>(y) * scanout->row_bytes,
+-                  readback_ + static_cast<size_t>(y) * row_bytes, row_bytes);
++                  destination + static_cast<size_t>(y) * row_bytes, row_bytes);
+     }
+-  }
+-
+-  const GLenum readback_error = glGetError();
+-  if (readback_error != GL_NO_ERROR) {
+-    static unsigned int failures = 0;
+-    if (++failures == 1 || failures % 120 == 0)
+-      __android_log_print(ANDROID_LOG_ERROR, kLogTag,
+-                          "scanout readback error: %#x", readback_error);
+-    return false;
+   }
+   return true;
+ }
