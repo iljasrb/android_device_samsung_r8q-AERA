@@ -1,8 +1,15 @@
 #!/system/bin/sh
 # Hand the vendor partition back to the ROM installers.
 #
-# Stop WLAN and detach its firmware mounts before releasing any mounts at
-# /vendor. The installer can then mount the Android vendor partition there.
+# Release the mounts under /vendor so the installer can mount the Android
+# vendor partition there. The radio stays up on purpose: a package installed
+# from the network share is read for the whole install, and stopping
+# cnss-daemon drops the link mid-download. The core asks for a lazy release
+# exactly so that running services keep their mappings, so detach the mounts
+# and stop nothing.
+#
+# /tmp/apnhlos is left mounted: it is outside /vendor, the installer never
+# looks there, and the radio's firmware symlinks resolve through it.
 #
 # Trigger: setprop aera.release.mounts 1
 LOG=/tmp/release-mounts.log
@@ -15,36 +22,17 @@ log() {
     echo "release-mounts: $*" > /dev/kmsg 2>/dev/null
 }
 
-for svc in wlan-bootstrap clock-sync wpa_supplicant macloader cnss-daemon qrtr-ns; do
-    setprop ctl.stop "$svc"
-done
-
-# The bootstrap can still have a child writing to /dev/wlan when init is
-# stopping its service. Release the mounts only after the services stop.
-for svc in wlan-bootstrap clock-sync wpa_supplicant macloader cnss-daemon qrtr-ns; do
-    attempt=0
-    while :; do
-        case "$(getprop "init.svc.$svc")" in
-            ''|stopped) break ;;
-        esac
-        if [ "$attempt" -ge 5 ]; then
-            log "$svc did not stop"
-            exit 1
-        fi
-        sleep 0.1
-        attempt=$((attempt + 1))
-    done
-done
-
 vendor_mounts() {
-    awk '$2 ~ /^\/vendor(_dlkm)?(\/|$)/ || $2 == "/tmp/apnhlos" {print $2}' /proc/mounts
+    awk '$2 ~ /^\/vendor(_dlkm)?(\/|$)/ {print $2}' /proc/mounts
 }
 
-# Unmount children first. A lazy detach frees the mount point when a crypto
-# service still has a file open there.
+# Children first. Lazy: a daemon or crypto service holding a file open there
+# must not be able to block the release, and keeps its mapping afterwards.
 for mnt in $(vendor_mounts | sort -r); do
-    if umount "$mnt" 2>>"$LOG" || umount -l "$mnt" 2>>"$LOG"; then
+    if umount -l "$mnt" 2>>"$LOG"; then
         log "released $mnt"
+    else
+        log "cannot release $mnt"
     fi
 done
 
