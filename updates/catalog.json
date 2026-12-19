@@ -4,21 +4,14 @@
     "r8q": {
       "version": "R1.0",
       "build_type": "Beta",
-      "build_time": 1797547345,
+      "build_time": 1797695116,
       "filename": "AERA-R1.0-Beta-Unofficial-r8q.zip",
-      "size": 114811530,
-      "sha256": "a16a61d68b77f801192a0f8562a0b39da92f155697c533fc954cc1d5891e19ea",
-      "ota_url": "https://github.com/iljasrb/android_device_samsung_r8q-AERA/releases/download/r8q-1797547345/AERA-R1.0-Beta-Unofficial-r8q.zip",
+      "size": 114816051,
+      "sha256": "bca95f097a56452537c909a5742e45eef7ec1355f72963b1e1a23d69f438bf93",
+      "ota_url": "https://github.com/iljasrb/android_device_samsung_r8q-AERA/releases/download/r8q-1797695116/AERA-R1.0-Beta-Unofficial-r8q.zip",
       "changelog": [
-        "AERA Recovery R1.0 Beta (unofficial) for the Samsung Galaxy S20 FE 5G (r8q).",
-        "Device: SM-G781B / SM-G780G (r8q, Qualcomm kona)",
-        "Base: Team Win Recovery Project 16 tree",
-        "Build: Beta, unofficial",
-        "Changelog since the last release",
-        "The factory reset now finishes inline and reports its result instead of deferring.",
-        "Cache, metadata and SD card formats no longer fail as \"in use\" while Wi-Fi runs.",
-        "Wi-Fi keeps its link when the recovery cannot read the supplicant status.",
-        "A NAS share reconnects when a transfer starts after the share went stale."
+        "Keep the radio up when an install releases the vendor mounts, so packages installed from a network share no longer drop Wi-Fi mid-download",
+        "Read GPU frames back as BGRA when the driver supports it, skipping the per-frame CPU color swizzle and roughly doubling the UI frame rate"
       ]
     }
   }
